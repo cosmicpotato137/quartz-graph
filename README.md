@@ -29,6 +29,25 @@ plugins:
       priority: 10
 ```
 
+The local and global graphs are configured separately. Each has `display` and `forces` groups that mirror the
+**Display** and **Forces** sections of Obsidian's graph view settings:
+
+```yaml title="quartz.config.yaml"
+plugins:
+  - source: github:quartz-community/graph
+    enabled: true
+    options:
+      localGraph:
+        depth: 1
+        display:
+          arrows: true
+          textFadeThreshold: -1
+      globalGraph:
+        forces:
+          centreForce: 0.6
+          repelForce: 12
+```
+
 For advanced use cases, you can override in TypeScript:
 
 ```ts title="quartz.ts (override)"
@@ -36,14 +55,12 @@ import * as ExternalPlugin from "./.quartz/plugins";
 
 ExternalPlugin.Graph({
   localGraph: {
-    drag: true,
-    zoom: true,
     depth: 1,
+    display: { arrows: true },
   },
   globalGraph: {
-    drag: true,
-    zoom: true,
     depth: -1,
+    forces: { repelForce: 15, linkDistance: 300 },
   },
 });
 ```
@@ -58,33 +75,45 @@ interface D3Config {
   zoom: boolean;
   /** Depth of connections to show (-1 for all) */
   depth: number;
-  /** Graph scale factor */
+  /** Zoom relative to fitting the whole graph in view (1 = fit) */
   scale: number;
-  /** Force repelling strength */
-  repelForce: number;
-  /** Center force strength */
-  centerForce: number;
-  /** Distance between linked nodes */
-  linkDistance: number;
   /** Label font size */
   fontSize: number;
-  /** Opacity multiplier */
-  opacityScale: number;
   /** Tags to exclude */
   removeTags: string[];
   /** Show tags as nodes */
   showTags: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
-  /** Enable radial layout */
-  enableRadial?: boolean;
+  display: {
+    /** Draw arrowheads showing which way each link points */
+    arrows: boolean;
+    /** Zoom level at which labels fade in (-3 to 3); lower shows labels from further out */
+    textFadeThreshold: number;
+    /** Node size multiplier (0.1 to 5) */
+    nodeSize: number;
+    /** Link thickness multiplier (0.1 to 5) */
+    linkThickness: number;
+  };
+  forces: {
+    /** Pull towards the centre (0 to 1) */
+    centreForce: number;
+    /** Push all nodes and tags away from one another (0 to 20) */
+    repelForce: number;
+    /** Pull linked nodes towards each other (0 to 1) */
+    linkForce: number;
+    /** Length links settle at (30 to 500) */
+    linkDistance: number;
+  };
 }
 
 interface GraphOptions {
-  localGraph?: Partial<D3Config>; // Local page graph config
-  globalGraph?: Partial<D3Config>; // Global graph config
+  localGraph?: PartialD3Config; // Local page graph config
+  globalGraph?: PartialD3Config; // Global graph config
 }
 ```
+
+Any option you leave out keeps its default, including individual keys inside `display` and `forces`.
 
 ## Default Behavior
 
@@ -107,7 +136,6 @@ By default, the global graph:
 - Opens in fullscreen modal when clicking the graph icon
 - Keyboard shortcut: `Ctrl/Cmd + G`
 - Focus on hover enabled (dims non-connected nodes)
-- Radial layout enabled
 - Click outside or press Escape to close
 
 ## How It Works

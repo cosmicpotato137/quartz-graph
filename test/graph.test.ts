@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import Graph from "../src/components/Graph";
+import Graph, { mergeGraphConfig, type D3Config } from "../src/components/Graph";
 
 describe("Graph Component", () => {
   it("should create a Graph component with default options", () => {
@@ -38,5 +38,35 @@ describe("Graph Component", () => {
 
     expect(component.afterDOMLoaded).toBeDefined();
     expect(typeof component.afterDOMLoaded).toBe("string");
+  });
+});
+
+describe("mergeGraphConfig", () => {
+  const defaults: D3Config = {
+    drag: true,
+    zoom: true,
+    depth: 1,
+    scale: 1,
+    fontSize: 0.6,
+    removeTags: [],
+    showTags: true,
+    display: { arrows: false, textFadeThreshold: 0, nodeSize: 1, linkThickness: 1 },
+    forces: { centreForce: 0.52, repelForce: 10, linkForce: 1, linkDistance: 250 },
+  };
+
+  it("keeps defaults for display and forces keys that are not overridden", () => {
+    const merged = mergeGraphConfig(defaults, {
+      depth: 2,
+      display: { arrows: true },
+      forces: { repelForce: 0 },
+    });
+
+    expect(merged.depth).toBe(2);
+    expect(merged.display).toEqual({ ...defaults.display, arrows: true });
+    expect(merged.forces).toEqual({ ...defaults.forces, repelForce: 0 });
+  });
+
+  it("returns the defaults when there are no overrides", () => {
+    expect(mergeGraphConfig(defaults)).toEqual(defaults);
   });
 });

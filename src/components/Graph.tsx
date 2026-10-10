@@ -8,65 +8,79 @@ import { i18n } from "../i18n";
 import style from "./styles/graph.scss";
 // @ts-expect-error - inline script imported as string by esbuild loader
 import script from "./scripts/graph.inline.ts";
+import {
+  defaultDisplayOptions,
+  defaultForceOptions,
+  type GraphDisplayOptions,
+  type GraphForceOptions,
+} from "./scripts/obsidian";
+
+export type { GraphDisplayOptions, GraphForceOptions };
 
 export interface D3Config {
   drag: boolean;
   zoom: boolean;
   depth: number;
+  /** Zoom relative to fitting the whole graph in view (1 = fit). */
   scale: number;
-  repelForce: number;
-  centerForce: number;
-  linkDistance: number;
   fontSize: number;
-  opacityScale: number;
   removeTags: string[];
   showTags: boolean;
   focusOnHover?: boolean;
-  enableRadial?: boolean;
+  display: GraphDisplayOptions;
+  forces: GraphForceOptions;
 }
+
+export type PartialD3Config = Partial<Omit<D3Config, "display" | "forces">> & {
+  display?: Partial<GraphDisplayOptions>;
+  forces?: Partial<GraphForceOptions>;
+};
 
 export interface GraphOptions {
-  localGraph?: Partial<D3Config>;
-  globalGraph?: Partial<D3Config>;
+  localGraph?: PartialD3Config;
+  globalGraph?: PartialD3Config;
 }
 
-const defaultOptions: GraphOptions = {
+const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
   localGraph: {
     drag: true,
     zoom: true,
     depth: 1,
-    scale: 1.1,
-    repelForce: 0.5,
-    centerForce: 0.3,
-    linkDistance: 30,
+    scale: 1,
     fontSize: 0.6,
-    opacityScale: 1,
     showTags: true,
     removeTags: [],
     focusOnHover: false,
-    enableRadial: false,
+    display: defaultDisplayOptions,
+    forces: defaultForceOptions,
   },
   globalGraph: {
     drag: true,
     zoom: true,
     depth: -1,
-    scale: 0.9,
-    repelForce: 0.5,
-    centerForce: 0.2,
-    linkDistance: 30,
+    scale: 1,
     fontSize: 0.6,
-    opacityScale: 1,
     showTags: true,
     removeTags: [],
     focusOnHover: true,
-    enableRadial: true,
+    display: defaultDisplayOptions,
+    forces: defaultForceOptions,
   },
 };
 
+export function mergeGraphConfig(defaults: D3Config, overrides?: PartialD3Config): D3Config {
+  return {
+    ...defaults,
+    ...overrides,
+    display: { ...defaults.display, ...overrides?.display },
+    forces: { ...defaults.forces, ...overrides?.forces },
+  };
+}
+
 export default ((userOpts?: Partial<GraphOptions>) => {
   const Graph: QuartzComponent = ({ displayClass, cfg }: QuartzComponentProps) => {
-    const localGraph = { ...defaultOptions.localGraph, ...userOpts?.localGraph };
-    const globalGraph = { ...defaultOptions.globalGraph, ...userOpts?.globalGraph };
+    const localGraph = mergeGraphConfig(defaultOptions.localGraph, userOpts?.localGraph);
+    const globalGraph = mergeGraphConfig(defaultOptions.globalGraph, userOpts?.globalGraph);
 
     return (
       <div class={classNames(displayClass, "graph")}>

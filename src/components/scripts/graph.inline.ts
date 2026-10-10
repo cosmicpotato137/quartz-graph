@@ -6,8 +6,26 @@ import {
   simplifySlug,
   resolveBasePath,
 } from "@quartz-community/utils";
+import {
+  clamp,
+  defaultDisplayOptions,
+  defaultForceOptions,
+  nodeRadius,
+  nodeScale,
+  repelStrength,
+  sliderToStrength,
+  textAlpha,
+} from "./obsidian";
 
 (function () {
+  // Obsidian's zoom range.
+  var MIN_ZOOM = 1 / 128;
+  var MAX_ZOOM = 8;
+
+  function numberOr(value, fallback) {
+    return typeof value === "number" && isFinite(value) ? value : fallback;
+  }
+
   function getSlugFromUrl() {
     var slug = getFullSlugFromUrl();
     var base = getBasePath();
@@ -98,19 +116,42 @@ import {
       }
 
       var config = JSON.parse(graph.dataset["cfg"] || "{}");
+      var display = config.display || {};
+      var forces = config.forces || {};
       var enableDrag = config.drag;
       var enableZoom = config.zoom;
       var depth = config.depth;
-      var scale = config.scale || 1;
-      var repelForce = config.repelForce || 0.5;
-      var centerForce = config.centerForce || 0.3;
-      var linkDistance = config.linkDistance || 30;
-      var fontSize = config.fontSize || 0.6;
-      var opacityScale = config.opacityScale || 1;
+      var scale = numberOr(config.scale, 1);
+      var fontSize = numberOr(config.fontSize, 0.6);
       var removeTags = config.removeTags || [];
       var showTags = config.showTags;
       var focusOnHover = config.focusOnHover;
-      var enableRadial = config.enableRadial;
+
+      var showArrows =
+        typeof display.arrows === "boolean" ? display.arrows : defaultDisplayOptions.arrows;
+      var textFadeThreshold = numberOr(
+        display.textFadeThreshold,
+        defaultDisplayOptions.textFadeThreshold,
+      );
+      var nodeSize = Math.max(0, numberOr(display.nodeSize, defaultDisplayOptions.nodeSize));
+      var linkThickness = Math.max(
+        0,
+        numberOr(display.linkThickness, defaultDisplayOptions.linkThickness),
+      );
+
+      var centreStrength = sliderToStrength(
+        numberOr(forces.centreForce, defaultForceOptions.centreForce),
+      );
+      var chargeStrength = repelStrength(
+        numberOr(forces.repelForce, defaultForceOptions.repelForce),
+      );
+      var linkStrength = sliderToStrength(
+        numberOr(forces.linkForce, defaultForceOptions.linkForce),
+      );
+      var linkDistance = Math.max(
+        0,
+        numberOr(forces.linkDistance, defaultForceOptions.linkDistance),
+      );
 
       var data;
       try {
@@ -128,15 +169,23 @@ import {
       var height = Math.max(graph.offsetHeight, 250);
 
       var links = [];
+      var linkKeys = new Set();
       var allTags = [];
       var validLinks = new Set(data.keys());
+
+      function addLink(source, target) {
+        var linkKey = source + "\n" + target;
+        if (source === target || linkKeys.has(linkKey)) return;
+        linkKeys.add(linkKey);
+        links.push({ source: source, target: target });
+      }
 
       data.forEach(function (details, source) {
         var outgoing = details.links || [];
         for (var i = 0; i < outgoing.length; i++) {
           var dest = simplifySlug(outgoing[i]);
           if (validLinks.has(dest)) {
-            links.push({ source: source, target: dest });
+            addLink(source, dest);
           }
         }
 
@@ -149,11 +198,18 @@ import {
               if (allTags.indexOf(tagSlug) === -1) {
                 allTags.push(tagSlug);
               }
-              links.push({ source: source, target: tagSlug });
+              addLink(source, tagSlug);
             }
           }
         }
       });
+
+      // Like Obsidian, node size reflects every link a note has, not just those in view.
+      var weights = new Map();
+      for (var i = 0; i < links.length; i++) {
+        weights.set(links[i].source, (weights.get(links[i].source) || 0) + 1);
+        weights.set(links[i].target, (weights.get(links[i].target) || 0) + 1);
+      }
 
       var neighbourhood = new Set();
       if (depth >= 0) {
@@ -187,6 +243,7 @@ import {
         }
       }
 
+      // Positions are left unset so d3 lays the nodes out in a spiral around the centre.
       var nodes = [];
       var nodeMap = new Map();
       neighbourhood.forEach(function (url) {
@@ -197,10 +254,7 @@ import {
           id: url,
           text: text,
           tags: nodeTags,
-          x: Math.random() * width - width / 2,
-          y: Math.random() * height - height / 2,
-          vx: 0,
-          vy: 0,
+          radius: nodeRadius(weights.get(url) || 0, nodeSize),
         };
         nodes.push(node);
         nodeMap.set(url, node);
@@ -243,56 +297,52 @@ import {
       var stage = new PIXI.Container();
       app.stage.addChild(stage);
 
+      // Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion
+      // between every node, link springs scaled from d3's degree-based default, and collision.
+      var linkSpring = d3.forceLink(graphLinks).distance(linkDistance);
+      var defaultLinkStrength = linkSpring.strength();
+      linkSpring.strength(function (l, i, all) {
+        return linkStrength * defaultLinkStrength(l, i, all);
+      });
+
       var simulation = d3
         .forceSimulation(nodes)
-        .force("charge", d3.forceManyBody().strength(-100 * repelForce))
-        .force("center", d3.forceCenter().strength(centerForce))
-        .force("link", d3.forceLink(graphLinks).distance(linkDistance))
+        .force("charge", d3.forceManyBody().strength(chargeStrength).distanceMin(30))
+        .force("x", d3.forceX(0).strength(centreStrength))
+        .force("y", d3.forceY(0).strength(centreStrength))
+        .force("link", linkSpring)
         .force(
           "collide",
           d3
-            .forceCollide()
-            .radius(function (d) {
-              var numLinks = 0;
-              for (var i = 0; i < graphLinks.length; i++) {
-                if (graphLinks[i].source.id === d.id || graphLinks[i].target.id === d.id) {
-                  numLinks++;
-                }
-              }
-              return 2 + Math.sqrt(numLinks);
+            .forceCollide(function (d) {
+              return Math.max(60, d.radius);
             })
-            .iterations(3),
+            .strength(0.5),
         );
 
-      if (enableRadial) {
-        var radius = (Math.min(width, height) / 2) * 0.8;
-        simulation.force("radial", d3.forceRadial(radius).strength(0.2));
-      }
-
-      var linkContainer = new PIXI.Container();
+      var linkGfx = new PIXI.Graphics();
+      var arrowGfx = new PIXI.Graphics();
       var nodesContainer = new PIXI.Container();
       var labelsContainer = new PIXI.Container();
-      stage.addChild(linkContainer);
+      linkGfx.eventMode = "none";
+      arrowGfx.eventMode = "none";
+      labelsContainer.eventMode = "none";
+      stage.addChild(linkGfx);
+      stage.addChild(arrowGfx);
       stage.addChild(nodesContainer);
       stage.addChild(labelsContainer);
 
       var nodeRenderData = [];
       var linkRenderData = [];
       var hoveredNodeId = null;
-      var hoveredNeighbours = new Set();
       var dragStartTime = 0;
       var dragging = false;
+      var dirty = true;
+      // Keep the whole graph in view while it settles, until the user pans, zooms or drags.
+      var autoFit = true;
       var currentTransform = d3.zoomIdentity;
-
-      function nodeRadius(d) {
-        var numLinks = 0;
-        for (var i = 0; i < graphLinks.length; i++) {
-          if (graphLinks[i].source.id === d.id || graphLinks[i].target.id === d.id) {
-            numLinks++;
-          }
-        }
-        return 2 + Math.sqrt(numLinks);
-      }
+      var zoomBehavior = null;
+      var canvasSelection = d3.select(app.canvas);
 
       function nodeColor(d) {
         var isCurrent = d.id === slug;
@@ -307,90 +357,33 @@ import {
 
       function updateHoverInfo(newHoveredId) {
         hoveredNodeId = newHoveredId;
+        dirty = true;
 
-        if (newHoveredId === null) {
-          hoveredNeighbours = new Set();
-          for (var i = 0; i < nodeRenderData.length; i++) {
-            nodeRenderData[i].active = false;
-          }
-          for (var i = 0; i < linkRenderData.length; i++) {
-            linkRenderData[i].active = false;
-          }
-        } else {
-          hoveredNeighbours = new Set();
-
-          for (var i = 0; i < linkRenderData.length; i++) {
-            var linkData = linkRenderData[i].simulationData;
-            if (linkData.source.id === newHoveredId || linkData.target.id === newHoveredId) {
-              hoveredNeighbours.add(linkData.source.id);
-              hoveredNeighbours.add(linkData.target.id);
-              linkRenderData[i].active = true;
-            } else {
-              linkRenderData[i].active = false;
-            }
-          }
-
-          hoveredNeighbours.add(newHoveredId);
-
-          for (var i = 0; i < nodeRenderData.length; i++) {
-            if (hoveredNeighbours.has(nodeRenderData[i].simulationData.id)) {
-              nodeRenderData[i].active = true;
-            } else {
-              nodeRenderData[i].active = false;
-            }
-          }
-        }
-      }
-
-      function renderLinks() {
+        var hoveredNeighbours = new Set();
         for (var i = 0; i < linkRenderData.length; i++) {
-          var linkData = linkRenderData[i];
-          var alpha = 1;
-          if (hoveredNodeId !== null) {
-            alpha = linkData.active ? 1 : 0.2;
+          var linkData = linkRenderData[i].simulationData;
+          var isActive =
+            newHoveredId !== null &&
+            (linkData.source.id === newHoveredId || linkData.target.id === newHoveredId);
+          linkRenderData[i].active = isActive;
+          if (isActive) {
+            hoveredNeighbours.add(linkData.source.id);
+            hoveredNeighbours.add(linkData.target.id);
           }
-          linkData.alpha = alpha;
-          linkData.color = linkData.active ? gray : lightgray;
         }
-      }
 
-      function renderLabels() {
-        var defaultScale = 1 / scale;
-        var activeScale = defaultScale * 1.1;
+        if (newHoveredId !== null) {
+          hoveredNeighbours.add(newHoveredId);
+        }
 
         for (var i = 0; i < nodeRenderData.length; i++) {
-          var nodeData = nodeRenderData[i];
-          if (hoveredNodeId === nodeData.simulationData.id) {
-            nodeData.label.alpha = 1;
-            nodeData.label.scale.set(activeScale);
-          } else {
-            nodeData.label.scale.set(defaultScale);
-          }
+          nodeRenderData[i].active = hoveredNeighbours.has(nodeRenderData[i].simulationData.id);
         }
-      }
-
-      function renderNodes() {
-        for (var i = 0; i < nodeRenderData.length; i++) {
-          var nodeData = nodeRenderData[i];
-          var alpha = 1;
-          if (hoveredNodeId !== null && focusOnHover) {
-            alpha = nodeData.active ? 1 : 0.2;
-          }
-          nodeData.gfx.alpha = alpha;
-        }
-      }
-
-      function renderPixiFromD3() {
-        renderNodes();
-        renderLinks();
-        renderLabels();
       }
 
       for (var i = 0; i < nodes.length; i++) {
         var node = nodes[i];
-        var nodeId = node.id;
-        var isTagNode = nodeId.startsWith("tags/");
-        var radius = nodeRadius(node);
+        var isTagNode = node.id.startsWith("tags/");
         var color = nodeColor(node);
 
         var label = new PIXI.Text({
@@ -402,40 +395,31 @@ import {
           },
           resolution: window.devicePixelRatio * 4,
         });
-        label.anchor.set(0.5, 1.2);
+        label.anchor.set(0.5, 0);
         label.alpha = 0;
-        label.scale.set(1 / scale);
+        label.visible = false;
         labelsContainer.addChild(label);
 
         var gfx = new PIXI.Graphics();
-        gfx.circle(0, 0, radius);
+        gfx.circle(0, 0, node.radius);
         gfx.fill({ color: isTagNode ? light : color });
         if (isTagNode) {
-          gfx.stroke({ width: 2, color: tertiary });
+          gfx.stroke({ width: node.radius / 4, color: tertiary });
         }
 
         gfx.eventMode = "static";
         gfx.cursor = "pointer";
-        gfx.label = nodeId;
+        gfx.label = node.id;
 
-        (function (n, g, labelRef) {
-          var oldLabelOpacity = 0;
-          g.on("pointerover", function (e) {
-            updateHoverInfo(n.id);
-            oldLabelOpacity = labelRef.alpha;
-            if (!dragging) {
-              renderPixiFromD3();
-            }
+        (function (n, g) {
+          g.on("pointerover", function () {
+            if (!dragging) updateHoverInfo(n.id);
           });
 
           g.on("pointerleave", function () {
-            updateHoverInfo(null);
-            labelRef.alpha = oldLabelOpacity;
-            if (!dragging) {
-              renderPixiFromD3();
-            }
+            if (!dragging) updateHoverInfo(null);
           });
-        })(node, gfx, label);
+        })(node, gfx);
 
         nodesContainer.addChild(gfx);
 
@@ -443,65 +427,126 @@ import {
           simulationData: node,
           gfx: gfx,
           label: label,
-          color: color,
-          alpha: 1,
           active: false,
         });
       }
 
+      // Obsidian draws one line for a pair of notes that link to each other, but an arrow for each.
       for (var i = 0; i < graphLinks.length; i++) {
         var link = graphLinks[i];
-        var gfx = new PIXI.Graphics();
-        gfx.eventMode = "none";
-        linkContainer.addChild(gfx);
-
+        var hasReverse = linkKeys.has(link.target.id + "\n" + link.source.id);
         linkRenderData.push({
           simulationData: link,
-          gfx: gfx,
-          color: lightgray,
-          alpha: 1,
+          drawLine: !(hasReverse && link.source.id.localeCompare(link.target.id) < 0),
           active: false,
         });
+      }
+
+      function applyTransform(transform) {
+        currentTransform = transform;
+        stage.scale.set(transform.k, transform.k);
+        stage.position.set(transform.x, transform.y);
+        dirty = true;
+      }
+
+      function setTransform(transform) {
+        if (zoomBehavior) {
+          // Routed through d3-zoom so its internal state stays in sync for the next gesture.
+          canvasSelection.call(zoomBehavior.transform, transform);
+        } else {
+          applyTransform(transform);
+        }
+      }
+
+      function fittedTransform() {
+        var minX = Infinity;
+        var minY = Infinity;
+        var maxX = -Infinity;
+        var maxY = -Infinity;
+        for (var i = 0; i < nodes.length; i++) {
+          var n = nodes[i];
+          if (n.x < minX) minX = n.x;
+          if (n.x > maxX) maxX = n.x;
+          if (n.y < minY) minY = n.y;
+          if (n.y > maxY) maxY = n.y;
+        }
+        if (!isFinite(minX) || !isFinite(minY)) {
+          return d3.zoomIdentity.translate(width / 2, height / 2);
+        }
+
+        var padding = 24;
+        var fitX = Math.max(width - 2 * padding, 1) / Math.max(maxX - minX, 1);
+        var fitY = Math.max(height - 2 * padding, 1) / Math.max(maxY - minY, 1);
+        var k = clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
+        return d3.zoomIdentity
+          .translate(width / 2 - (k * (minX + maxX)) / 2, height / 2 - (k * (minY + maxY)) / 2)
+          .scale(k);
+      }
+
+      function stepAutoFit(snap) {
+        var target = fittedTransform();
+        if (snap) {
+          setTransform(target);
+          return;
+        }
+
+        // Ease the zoom and the world point at the centre of the canvas towards the target.
+        var t = currentTransform;
+        var ease = 0.15;
+        var k = t.k + (target.k - t.k) * ease;
+        var cx = (width / 2 - t.x) / t.k;
+        var cy = (height / 2 - t.y) / t.k;
+        cx += ((width / 2 - target.x) / target.k - cx) * ease;
+        cy += ((height / 2 - target.y) / target.k - cy) * ease;
+        var next = d3.zoomIdentity.translate(width / 2 - k * cx, height / 2 - k * cy).scale(k);
+
+        var settled =
+          Math.abs(next.k - t.k) < t.k * 1e-4 &&
+          Math.abs(next.x - t.x) < 0.05 &&
+          Math.abs(next.y - t.y) < 0.05;
+        if (!settled) {
+          setTransform(next);
+        }
       }
 
       if (enableDrag) {
         var dragSubject = function (event) {
-          var mouseX = (event.x - currentTransform.x) / currentTransform.k;
-          var mouseY = (event.y - currentTransform.y) / currentTransform.k;
+          var k = currentTransform.k;
+          var mouseX = (event.x - currentTransform.x) / k;
+          var mouseY = (event.y - currentTransform.y) / k;
+          var scaleK = nodeScale(k);
+          var closest = null;
+          var closestDist = Infinity;
 
           for (var i = 0; i < nodes.length; i++) {
             var n = nodes[i];
-            var dx = mouseX - n.x - width / 2;
-            var dy = mouseY - n.y - height / 2;
+            var dx = mouseX - n.x;
+            var dy = mouseY - n.y;
             var dist = Math.sqrt(dx * dx + dy * dy);
-            var rad = nodeRadius(n);
-            if (dist < rad + 5) {
-              return n;
+            if (dist < n.radius * scaleK + 4 / k && dist < closestDist) {
+              closest = n;
+              closestDist = dist;
             }
           }
-          return null;
+          return closest;
         };
 
         var dragStarted = function (event) {
-          if (!event.active) simulation.alphaTarget(1).restart();
+          // Reheat the way Obsidian does while a node is held, rather than at full strength.
+          if (!event.active) {
+            simulation.alpha(Math.max(simulation.alpha(), 0.3)).alphaTarget(0.3).restart();
+          }
           event.subject.fx = event.subject.x;
           event.subject.fy = event.subject.y;
-          var mouseSimX = (event.x - currentTransform.x) / currentTransform.k - width / 2;
-          var mouseSimY = (event.y - currentTransform.y) / currentTransform.k - height / 2;
-          event.subject.__dragOffset = {
-            x: mouseSimX - event.subject.x,
-            y: mouseSimY - event.subject.y,
-          };
           dragStartTime = Date.now();
           dragging = true;
-          hoveredNodeId = event.subject.id;
+          autoFit = false;
+          updateHoverInfo(event.subject.id);
         };
 
         var dragDragged = function (event) {
-          var mouseSimX = (event.x - currentTransform.x) / currentTransform.k - width / 2;
-          var mouseSimY = (event.y - currentTransform.y) / currentTransform.k - height / 2;
-          event.subject.fx = mouseSimX - event.subject.__dragOffset.x;
-          event.subject.fy = mouseSimY - event.subject.__dragOffset.y;
+          event.subject.fx += event.dx / currentTransform.k;
+          event.subject.fy += event.dy / currentTransform.k;
         };
 
         var dragEnded = function (event) {
@@ -510,7 +555,6 @@ import {
           event.subject.fy = null;
           dragging = false;
           updateHoverInfo(null);
-          renderPixiFromD3();
 
           if (Date.now() - dragStartTime < 500) {
             var target = resolveBasePath(event.subject.id);
@@ -526,7 +570,7 @@ import {
           .on("drag", dragDragged)
           .on("end", dragEnded);
 
-        d3.select(app.canvas).call(drag);
+        canvasSelection.call(drag);
       } else {
         for (var i = 0; i < nodeRenderData.length; i++) {
           (function (nodeData) {
@@ -539,78 +583,130 @@ import {
       }
 
       if (enableZoom) {
-        var zoomed = function (event) {
-          currentTransform = event.transform;
-          stage.scale.set(currentTransform.k, currentTransform.k);
-          stage.position.set(currentTransform.x, currentTransform.y);
-
-          var newScale = currentTransform.k * opacityScale;
-          var scaleOpacity = Math.max((newScale - 1) / 3.75, 0);
-
-          var activeLabels = [];
-          for (var i = 0; i < nodeRenderData.length; i++) {
-            if (nodeRenderData[i].active) {
-              activeLabels.push(nodeRenderData[i].label);
-            }
-          }
-
-          for (var i = 0; i < labelsContainer.children.length; i++) {
-            var label = labelsContainer.children[i];
-            if (activeLabels.indexOf(label) === -1) {
-              label.alpha = scaleOpacity;
-            }
-          }
-        };
-
-        var zoom = d3
+        zoomBehavior = d3
           .zoom()
           .extent([
             [0, 0],
             [width, height],
           ])
-          .scaleExtent([0.25, 4])
-          .on("zoom", zoomed);
+          .scaleExtent([MIN_ZOOM, MAX_ZOOM])
+          .on("zoom", function (event) {
+            if (event.sourceEvent) autoFit = false;
+            applyTransform(event.transform);
+          });
 
-        d3.select(app.canvas).call(zoom);
+        canvasSelection.call(zoomBehavior);
+      }
+
+      function renderNodes(k) {
+        var scaleK = nodeScale(k);
+        var labelAlpha = textAlpha(k, textFadeThreshold);
+
+        for (var i = 0; i < nodeRenderData.length; i++) {
+          var nodeData = nodeRenderData[i];
+          var n = nodeData.simulationData;
+          var isHovered = n.id === hoveredNodeId;
+          var alpha = hoveredNodeId !== null && focusOnHover && !nodeData.active ? 0.2 : 1;
+
+          nodeData.gfx.position.set(n.x, n.y);
+          nodeData.gfx.scale.set(scaleK);
+          nodeData.gfx.alpha = alpha;
+
+          var label = nodeData.label;
+          label.alpha = isHovered ? 1 : labelAlpha * alpha;
+          label.visible = label.alpha > 0.001;
+          if (label.visible) {
+            // A hovered label stays readable however far the graph is zoomed out.
+            label.scale.set(isHovered ? Math.max(scaleK, 1 / k) : scaleK);
+            label.position.set(n.x, n.y + (n.radius + 5) * scaleK);
+          }
+        }
+      }
+
+      function renderLinks(k) {
+        var scaleK = nodeScale(k);
+        var hovering = hoveredNodeId !== null;
+        // Dividing by the zoom keeps lines and arrows the same size on screen at any zoom level.
+        var lineWidth = linkThickness / k;
+        var arrowSize = (2 * Math.sqrt(linkThickness)) / k;
+
+        linkGfx.clear();
+        arrowGfx.clear();
+
+        // Two passes so highlighted links are batched together and drawn on top.
+        for (var pass = 0; pass < 2; pass++) {
+          var highlighted = pass === 1;
+          var hasLines = false;
+          var hasArrows = false;
+
+          for (var i = 0; i < linkRenderData.length; i++) {
+            var linkData = linkRenderData[i];
+            if (linkData.active !== highlighted) continue;
+
+            var s = linkData.simulationData.source;
+            var t = linkData.simulationData.target;
+            if (linkData.drawLine) {
+              linkGfx.moveTo(s.x, s.y).lineTo(t.x, t.y);
+              hasLines = true;
+            }
+
+            if (!showArrows) continue;
+            var dx = t.x - s.x;
+            var dy = t.y - s.y;
+            var dist = Math.sqrt(dx * dx + dy * dy);
+            if (!(dist > lineWidth)) continue;
+
+            // Obsidian's arrowhead, (0,0) (-4,-2) (-3,0) (-4,2), with its tip on the target's edge.
+            var ux = dx / dist;
+            var uy = dy / dist;
+            var tipOffset = t.radius * scaleK + 1 / k;
+            var tipX = t.x - ux * tipOffset;
+            var tipY = t.y - uy * tipOffset;
+            arrowGfx
+              .moveTo(tipX, tipY)
+              .lineTo(tipX + arrowSize * (-4 * ux + 2 * uy), tipY + arrowSize * (-4 * uy - 2 * ux))
+              .lineTo(tipX - arrowSize * 3 * ux, tipY - arrowSize * 3 * uy)
+              .lineTo(tipX + arrowSize * (-4 * ux - 2 * uy), tipY + arrowSize * (-4 * uy + 2 * ux))
+              .closePath();
+            hasArrows = true;
+          }
+
+          var passAlpha = hovering && !highlighted ? 0.2 : 1;
+          if (hasLines) {
+            linkGfx.stroke({
+              width: lineWidth,
+              color: highlighted ? gray : lightgray,
+              alpha: passAlpha,
+            });
+          }
+          if (hasArrows) {
+            arrowGfx.fill({ color: gray, alpha: passAlpha });
+          }
+        }
       }
 
       var stopAnimation = false;
+      var firstFrame = true;
       function animate() {
         if (stopAnimation) return;
 
-        for (var i = 0; i < nodeRenderData.length; i++) {
-          var n = nodeRenderData[i];
-          var x = n.simulationData.x;
-          var y = n.simulationData.y;
-          if (x != null && y != null) {
-            n.gfx.position.set(x + width / 2, y + height / 2);
-            if (n.label) {
-              n.label.position.set(x + width / 2, y + height / 2);
-            }
-          }
+        if (autoFit) {
+          stepAutoFit(firstFrame);
         }
+        firstFrame = false;
 
-        for (var i = 0; i < linkRenderData.length; i++) {
-          var l = linkRenderData[i];
-          var linkData = l.simulationData;
-          var sx = linkData.source.x;
-          var sy = linkData.source.y;
-          var tx = linkData.target.x;
-          var ty = linkData.target.y;
-          if (sx != null && sy != null && tx != null && ty != null) {
-            l.gfx.clear();
-            l.gfx.moveTo(sx + width / 2, sy + height / 2);
-            l.gfx.lineTo(tx + width / 2, ty + height / 2);
-            l.gfx.stroke({ alpha: l.alpha, width: 1, color: l.color });
-          }
+        if (dirty) {
+          dirty = false;
+          renderNodes(currentTransform.k);
+          renderLinks(currentTransform.k);
         }
 
         requestAnimationFrame(animate);
       }
 
-      simulation.on("tick", function () {});
-      simulation.restart();
-      renderPixiFromD3();
+      simulation.on("tick", function () {
+        dirty = true;
+      });
       animate();
 
       return function () {
