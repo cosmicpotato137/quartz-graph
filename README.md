@@ -164,7 +164,9 @@ npm install
 npm run build
 ```
 
-The `prepare` script automatically builds during installation.
+The built `dist/` folder is committed so Quartz can use it as-is when installing the plugin from git, without
+installing dependencies or building. Run `npm run build` and commit `dist/` along with any source change; CI fails if
+they are out of sync.
 
 ## Documentation
 
