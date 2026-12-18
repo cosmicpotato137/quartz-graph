@@ -30,6 +30,8 @@ interface D3Config {
     fontSize: number;
     removeTags: string[];
     showTags: boolean;
+    /** Show a node for each external (http/https) link. */
+    showExternalLinks: boolean;
     focusOnHover?: boolean;
     display: GraphDisplayOptions;
     forces: GraphForceOptions;

@@ -26,6 +26,8 @@ export interface D3Config {
   fontSize: number;
   removeTags: string[];
   showTags: boolean;
+  /** Show a node for each external (http/https) link. */
+  showExternalLinks: boolean;
   focusOnHover?: boolean;
   display: GraphDisplayOptions;
   forces: GraphForceOptions;
@@ -49,6 +51,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     scale: 1,
     fontSize: 0.6,
     showTags: true,
+    showExternalLinks: true,
     removeTags: [],
     focusOnHover: false,
     display: defaultDisplayOptions,
@@ -61,6 +64,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     scale: 1,
     fontSize: 0.6,
     showTags: true,
+    showExternalLinks: true,
     removeTags: [],
     focusOnHover: true,
     display: defaultDisplayOptions,

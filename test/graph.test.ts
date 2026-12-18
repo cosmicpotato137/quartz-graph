@@ -50,6 +50,7 @@ describe("mergeGraphConfig", () => {
     fontSize: 0.6,
     removeTags: [],
     showTags: true,
+    showExternalLinks: true,
     display: { arrows: false, textFadeThreshold: 0, nodeSize: 1, linkThickness: 1 },
     forces: { centreForce: 0.52, repelForce: 10, linkForce: 1, linkDistance: 250 },
   };

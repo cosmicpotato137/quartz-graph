@@ -8,6 +8,7 @@ The Graph View component for Quartz - visualize your digital garden as an intera
 - 🎨 **Local & Global Views** - See connections to current page or explore the entire graph
 - ⚡ **Smooth Animations** - Built with D3 force simulation and PixiJS rendering
 - 🏷️ **Tag Support** - Visualize tags as nodes in the graph
+- 🔗 **External Links** - Show each external link as its own node, labelled with its link text
 - 🖱️ **Interactive Controls** - Drag, zoom, and pan around the graph
 - 💾 **Visited Tracking** - Highlights pages you've already visited
 - ⌨️ **Keyboard Shortcuts** - Press `Ctrl/Cmd + G` to toggle the global graph
@@ -83,6 +84,8 @@ interface D3Config {
   removeTags: string[];
   /** Show tags as nodes */
   showTags: boolean;
+  /** Show external (http/https) links as nodes */
+  showExternalLinks: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
   display: {
@@ -115,6 +118,28 @@ interface GraphOptions {
 
 Any option you leave out keeps its default, including individual keys inside `display` and `forces`.
 
+## External Links
+
+Every `http`/`https` link in a page gets its own node, connected to the pages that link to it. Two links to
+different GitHub repositories are two nodes, and links to the same URL (ignoring any `#fragment`) share one.
+
+- External link nodes are drawn as **hollow diamonds** outlined in the `--secondary` colour, so they stand apart from
+  pages (filled circles) and tags (hollow circles).
+- The label is the link's text. If a link has no text, or its text is the URL itself, the label is the URL's host and
+  path. When several pages link to the same URL with different text, the first one found is used.
+- Clicking an external link node opens the URL in a new tab.
+
+External link nodes are on by default. Turn them off for either graph with `showExternalLinks`:
+
+```yaml title="quartz.config.yaml"
+plugins:
+  - source: github:quartz-community/graph
+    enabled: true
+    options:
+      localGraph:
+        showExternalLinks: false
+```
+
 ## Default Behavior
 
 ### Local Graph
@@ -125,6 +150,7 @@ By default, the local graph:
 - Dragging enabled
 - Zoom enabled
 - Tags shown as nodes
+- External links shown as nodes
 - 250px height
 - Displays on the right side of pages
 
@@ -136,6 +162,7 @@ By default, the global graph:
 - Opens in fullscreen modal when clicking the graph icon
 - Keyboard shortcut: `Ctrl/Cmd + G`
 - Focus on hover enabled (dims non-connected nodes)
+- External links shown as nodes
 - Click outside or press Escape to close
 
 ## How It Works
@@ -146,6 +173,10 @@ The Graph component fetches connection data from `/static/contentIndex.json` (ge
 - **PixiJS** for high-performance WebGL rendering
 
 External libraries are loaded from CDN when the graph is first rendered.
+
+Quartz's link crawler only records links between pages, so this plugin is also an emitter: it collects each page's
+external links and writes them to `/static/graphExternalLinks.json`, which the graph fetches when external link nodes are
+shown. The file isn't written when both graphs set `showExternalLinks: false`.
 
 > [!info]
 > Graph View requires the `ContentIndex` emitter plugin to be present in your Quartz configuration.

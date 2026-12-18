@@ -80,6 +80,22 @@ import {
 
     var localStorageKey = "graph-visited";
 
+    // Written by the GraphExternalLinks emitter. Fetched once, and only if a graph shows them.
+    var externalLinksData = null;
+    function getExternalLinks() {
+      if (!externalLinksData) {
+        externalLinksData = fetch(resolveBasePath("static/graphExternalLinks.json"))
+          .then(function (res) {
+            return res.ok ? res.json() : {};
+          })
+          .catch(function (err) {
+            console.warn("[Graph] Could not load external links:", err);
+            return {};
+          });
+      }
+      return externalLinksData;
+    }
+
     function getVisited() {
       return new Set(JSON.parse(localStorage.getItem(localStorageKey) || "[]"));
     }
@@ -125,6 +141,7 @@ import {
       var fontSize = numberOr(config.fontSize, 0.6);
       var removeTags = config.removeTags || [];
       var showTags = config.showTags;
+      var showExternalLinks = config.showExternalLinks !== false;
       var focusOnHover = config.focusOnHover;
 
       var showArrows =
@@ -162,6 +179,15 @@ import {
         }
       } catch (err) {
         console.error("[Graph] Error loading data:", err);
+        return function () {};
+      }
+
+      var externalRaw = {};
+      if (showExternalLinks) {
+        externalRaw = (await getExternalLinks()) || {};
+      }
+
+      if (renderGeneration !== undefined && renderGeneration !== currentRenderGeneration) {
         return function () {};
       }
 
@@ -204,6 +230,22 @@ import {
         }
       });
 
+      // External links are keyed by their URL, which can never clash with a slug.
+      var externalTitles = new Map();
+      for (var extKey in externalRaw) {
+        var extSource = simplifySlug(extKey);
+        if (!validLinks.has(extSource)) continue;
+        var extLinks = externalRaw[extKey] || [];
+        for (var i = 0; i < extLinks.length; i++) {
+          var ext = extLinks[i];
+          if (!ext || typeof ext.url !== "string") continue;
+          if (!externalTitles.has(ext.url)) {
+            externalTitles.set(ext.url, ext.text || ext.url);
+          }
+          addLink(extSource, ext.url);
+        }
+      }
+
       // Like Obsidian, node size reflects every link a note has, not just those in view.
       var weights = new Map();
       for (var i = 0; i < links.length; i++) {
@@ -241,19 +283,28 @@ import {
         for (var i = 0; i < allTags.length; i++) {
           neighbourhood.add(allTags[i]);
         }
+        externalTitles.forEach(function (_text, url) {
+          neighbourhood.add(url);
+        });
       }
 
       // Positions are left unset so d3 lays the nodes out in a spiral around the centre.
       var nodes = [];
       var nodeMap = new Map();
       neighbourhood.forEach(function (url) {
-        var isTag = url.startsWith("tags/");
-        var text = isTag ? "#" + url.substring(5) : data.get(url)?.title || url;
-        var nodeTags = isTag ? [] : data.get(url)?.tags || [];
+        var isExternal = externalTitles.has(url);
+        var isTag = !isExternal && url.startsWith("tags/");
+        var text = isExternal
+          ? externalTitles.get(url)
+          : isTag
+            ? "#" + url.substring(5)
+            : data.get(url)?.title || url;
+        var nodeTags = isTag || isExternal ? [] : data.get(url)?.tags || [];
         var node = {
           id: url,
           text: text,
           tags: nodeTags,
+          external: isExternal,
           radius: nodeRadius(weights.get(url) || 0, nodeSize),
         };
         nodes.push(node);
@@ -348,6 +399,8 @@ import {
         var isCurrent = d.id === slug;
         if (isCurrent) {
           return secondary;
+        } else if (d.external) {
+          return secondary;
         } else if (visited.has(d.id) || d.id.startsWith("tags/")) {
           return tertiary;
         } else {
@@ -381,9 +434,17 @@ import {
         }
       }
 
+      function openNode(n) {
+        if (n.external) {
+          window.open(n.id, "_blank", "noopener,noreferrer");
+        } else {
+          window.location.href = resolveBasePath(n.id);
+        }
+      }
+
       for (var i = 0; i < nodes.length; i++) {
         var node = nodes[i];
-        var isTagNode = node.id.startsWith("tags/");
+        var isTagNode = !node.external && node.id.startsWith("tags/");
         var color = nodeColor(node);
 
         var label = new PIXI.Text({
@@ -401,10 +462,18 @@ import {
         labelsContainer.addChild(label);
 
         var gfx = new PIXI.Graphics();
-        gfx.circle(0, 0, node.radius);
-        gfx.fill({ color: isTagNode ? light : color });
-        if (isTagNode) {
-          gfx.stroke({ width: node.radius / 4, color: tertiary });
+        if (node.external) {
+          // External links are hollow diamonds, so they stand apart from notes and tags.
+          var r = node.radius;
+          gfx.poly([0, -r, r, 0, 0, r, -r, 0]);
+          gfx.fill({ color: light });
+          gfx.stroke({ width: r / 4, color: color });
+        } else {
+          gfx.circle(0, 0, node.radius);
+          gfx.fill({ color: isTagNode ? light : color });
+          if (isTagNode) {
+            gfx.stroke({ width: node.radius / 4, color: tertiary });
+          }
         }
 
         gfx.eventMode = "static";
@@ -557,8 +626,7 @@ import {
           updateHoverInfo(null);
 
           if (Date.now() - dragStartTime < 500) {
-            var target = resolveBasePath(event.subject.id);
-            window.location.href = target;
+            openNode(event.subject);
           }
         };
 
@@ -575,8 +643,7 @@ import {
         for (var i = 0; i < nodeRenderData.length; i++) {
           (function (nodeData) {
             nodeData.gfx.on("click", function () {
-              var target = resolveBasePath(nodeData.simulationData.id);
-              window.location.href = target;
+              openNode(nodeData.simulationData);
             });
           })(nodeRenderData[i]);
         }
