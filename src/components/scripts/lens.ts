@@ -117,8 +117,48 @@ export function unproject(lens: Lens, sx: number, sy: number): [number, number] 
   return [lens.cx + nx * x * b, lens.cy + ny * x * b];
 }
 
-/** Nodes fade out once their radius on screen drops below `minPx`, and are gone at half that. */
-export function visibility(radiusPx: number, minPx = 3): number {
-  const t = Math.min(1, Math.max(0, (radiusPx - minPx / 2) / (minPx / 2)));
+/**
+ * How much of a node is left once the lens has shrunk it to `lensScale` times its size in the plain
+ * layout. Nodes are fully shown down to `hideScale`, fade out below it, and are gone at two thirds
+ * of it. A `hideScale` of 0 never hides anything.
+ */
+export function visibility(lensScale: number, hideScale: number): number {
+  if (!(hideScale > 0)) return 1;
+  const lo = (2 / 3) * hideScale;
+  const t = Math.min(1, Math.max(0, (lensScale - lo) / (hideScale - lo)));
   return t * t * (3 - 2 * t);
+}
+
+/** Distance from point (x, y) to the rectangle (left, top, right, bottom); 0 inside it. */
+export function distanceOutside(
+  x: number,
+  y: number,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): number {
+  const dx = Math.max(left - x, 0, x - right);
+  const dy = Math.max(top - y, 0, y - bottom);
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * How strongly the lens works for a pointer `distance` pixels outside the canvas: nothing at
+ * `reach` pixels away, rising in a straight line to full strength at the canvas edge and inside.
+ */
+export function lensStrength(distance: number, reach: number): number {
+  if (distance <= 0) return 1;
+  if (!(reach > 0)) return 0;
+  return Math.max(0, 1 - distance / reach);
+}
+
+/**
+ * Opacity of a label `distance` pixels from the lens centre: full within `radius`, fading out to
+ * nothing at 1.5 times `radius`. A `radius` of 0 shows every label.
+ */
+export function labelRange(distance: number, radius: number): number {
+  if (!(radius > 0)) return 1;
+  const t = Math.min(1, Math.max(0, (distance - radius) / (0.5 * radius)));
+  return 1 - t * t * (3 - 2 * t);
 }

@@ -26,8 +26,31 @@ export interface GraphDisplayOptions {
    * otherwise.
    */
   lens: "auto" | "focus" | "scroll";
-  /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 8. */
+  /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 16. */
   lensMagnification: number;
+  /**
+   * Focus lens: how far outside the graph, in pixels, the mouse starts to work the lens. It does
+   * nothing at this distance and grows in a straight line to full strength at the graph's edge.
+   * 0 only works the lens while the mouse is over the graph.
+   */
+  lensReach: number;
+  /**
+   * Gap in pixels between the canvas edge and the box nodes are confined to, so nodes and their
+   * labels near the rim aren't cut off.
+   */
+  lensInset: number;
+  /**
+   * Nodes the lens shrinks below this fraction of their plain size fade out, and are gone at two
+   * thirds of it. 0 to 1; 0 never hides nodes.
+   */
+  lensHideScale: number;
+  /**
+   * Labels are shown within this many pixels of the lens centre and fade out by 1.5 times that.
+   * 0 shows every label.
+   */
+  lensLabelRadius: number;
+  /** How gently the lens follows the mouse: 0 snaps to it, 0.95 drifts after it. */
+  lensSmoothing: number;
 }
 
 export interface GraphForceOptions {
@@ -50,7 +73,12 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   organicBlend: 1,
   organicGlow: 0.25,
   lens: "auto",
-  lensMagnification: 2.5,
+  lensMagnification: 5,
+  lensReach: 50,
+  lensInset: 24,
+  lensHideScale: 0.9,
+  lensLabelRadius: 160,
+  lensSmoothing: 0.7,
 };
 
 export const defaultForceOptions: GraphForceOptions = {

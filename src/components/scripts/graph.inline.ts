@@ -16,7 +16,7 @@ import {
   repelStrength,
   sliderToStrength,
 } from "./obsidian";
-import { clampCentre, unproject } from "./lens";
+import { clampCentre, distanceOutside, lensStrength, unproject } from "./lens";
 import { createRenderer } from "./renderer";
 import {
   SHAPE_DIAMOND,
@@ -25,6 +25,8 @@ import {
   buildScene,
   createScene,
   hitTest,
+  labelScale,
+  layoutNodeScale,
   projectNodes,
 } from "./scene";
 
@@ -286,8 +288,29 @@ import {
       var magnification = clamp(
         numberOr(display.lensMagnification, defaultDisplayOptions.lensMagnification),
         1,
-        8,
+        16,
       );
+      var lensReach = Math.max(0, numberOr(display.lensReach, defaultDisplayOptions.lensReach));
+      var lensInset = clamp(
+        numberOr(display.lensInset, defaultDisplayOptions.lensInset),
+        0,
+        Math.min(width, height) / 3,
+      );
+      var lensEffect = {
+        hideScale: clamp(
+          numberOr(display.lensHideScale, defaultDisplayOptions.lensHideScale),
+          0,
+          1,
+        ),
+        labelRadius: Math.max(
+          0,
+          numberOr(display.lensLabelRadius, defaultDisplayOptions.lensLabelRadius),
+        ),
+        labelStrength: 1,
+      };
+      // Fraction of the way the lens moves towards its target each frame (at 60 fps).
+      var lensEase =
+        1 - clamp(numberOr(display.lensSmoothing, defaultDisplayOptions.lensSmoothing), 0, 0.95);
 
       var atlas = buildLabelAtlas(
         nodes.map(function (n) {
@@ -297,7 +320,7 @@ import {
         bodyFont,
         dpr,
         renderer.maxTextureSize,
-        magnification,
+        labelScale(magnification * layoutNodeScale(2)),
       );
       renderer.setLabelAtlas(atlas.canvas);
 
@@ -316,7 +339,7 @@ import {
         var hollow = node.tag || node.external;
         var renderNode = {
           sim: node,
-          screen: { x: 0, y: 0, scale: 1, visibility: 1 },
+          screen: { x: 0, y: 0, scale: 1, visibility: 1, labelRange: 1 },
           shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
           fill: hollow ? palette.light : color,
           stroke: color,
@@ -347,13 +370,16 @@ import {
         mode: lensMode,
         width: width,
         height: height,
-        margin: 12,
+        margin: lensInset,
         cx: width / 2,
         cy: height / 2,
-        magnification: magnification,
+        magnification: lensMode === "focus" ? 1 : magnification,
       };
-      // Where the focus lens is heading: the pointer, or the centre when it leaves.
+      // Where the focus lens is heading (the pointer), and how strongly it works: 0 with the mouse
+      // `lensReach` pixels or more outside the canvas, rising linearly to 1 at its edge.
       var lensTarget = [width / 2, height / 2];
+      var strength = lensMode === "focus" ? 0 : 1;
+      var strengthTarget = strength;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
@@ -379,15 +405,24 @@ import {
         return isFinite(b.minX) ? [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2] : [0, 0];
       }
 
+      /** Layout scale that fits bounds `b` inside the inset box, less `pad` pixels on each side. */
+      function fitInside(b, pad) {
+        var inner = 2 * (lensInset + Math.min(pad, Math.min(width, height) / 8));
+        var fitX = Math.max(width - inner, 1) / Math.max(b.maxX - b.minX, 1);
+        var fitY = Math.max(height - inner, 1) / Math.max(b.maxY - b.minY, 1);
+        return clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
+      }
+
       function targetFit() {
         var b = graphBounds();
         if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
         if (lensMode === "focus") {
-          // The whole graph fits inside the canvas; the lens only rearranges it.
-          var inner = 2 * lens.margin + 12;
-          var fitX = Math.max(width - inner, 1) / Math.max(b.maxX - b.minX, 1);
-          var fitY = Math.max(height - inner, 1) / Math.max(b.maxY - b.minY, 1);
-          var k = clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
+          // The whole graph fits inside the inset box; the lens only rearranges it. Fit the node
+          // centres first, then again leaving room for the nodes drawn at that size.
+          var k = fitInside(b, 0);
+          var pad = 0;
+          for (var j = 0; j < nodes.length; j++) pad = Math.max(pad, nodes[j].radius);
+          k = fitInside(b, pad * layoutNodeScale(k));
           return {
             k: k,
             x: width / 2 - (k * (b.minX + b.maxX)) / 2,
@@ -442,11 +477,20 @@ import {
 
         if (lensMode === "focus") {
           var c = clampCentre(lens, lensTarget[0], lensTarget[1]);
-          var lx = firstFrame || dragged ? c[0] : lens.cx + (c[0] - lens.cx) * 0.3;
-          var ly = firstFrame || dragged ? c[1] : lens.cy + (c[1] - lens.cy) * 0.3;
-          if (Math.abs(lx - lens.cx) > 0.01 || Math.abs(ly - lens.cy) > 0.01) moved = true;
+          // Easing is per 60 fps frame, so the lens feels the same at any frame rate.
+          var e = firstFrame || dragged ? 1 : 1 - Math.pow(1 - lensEase, dt / (1000 / 60));
+          var lx = lens.cx + (c[0] - lens.cx) * e;
+          var ly = lens.cy + (c[1] - lens.cy) * e;
+          var ls = strength + (strengthTarget - strength) * e;
+          if (Math.abs(ls - strengthTarget) < 1e-3) ls = strengthTarget;
+          if (Math.abs(lx - lens.cx) > 0.01 || Math.abs(ly - lens.cy) > 0.01 || ls !== strength) {
+            moved = true;
+          }
           lens.cx = lx;
           lens.cy = ly;
+          strength = ls;
+          lens.magnification = 1 + (magnification - 1) * strength;
+          lensEffect.labelStrength = strength;
         } else if (!pointer && (velocity[0] !== 0 || velocity[1] !== 0)) {
           // Momentum after a fling, slowing down like a scroll view.
           panBy(velocity[0] * dt, velocity[1] * dt);
@@ -532,6 +576,7 @@ import {
         }
         if (lensMode === "focus") {
           lensTarget = p;
+          strengthTarget = 1;
           if (hit && enableDrag) {
             // Reheat the way Obsidian does while a node is held, rather than at full strength.
             dragged = hit.sim;
@@ -546,12 +591,8 @@ import {
       function onPointerMove(event) {
         var p = localPoint(event);
         if (!pointer || event.pointerId !== pointer.id) {
-          // Plain hovering: the focus lens follows the mouse.
+          // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
           if (event.pointerType === "touch") return;
-          if (lensMode === "focus") {
-            lensTarget = p;
-            dirty = true;
-          }
           updateHoverInfo(nodeIdAt(p));
           return;
         }
@@ -593,6 +634,8 @@ import {
           dragged = null;
         }
         pointer = null;
+        // A finger has no hover, so the focus lens lets go when it lifts.
+        if (lensMode === "focus" && event.pointerType !== "mouse") strengthTarget = 0;
         if (event.type === "pointerup" && tap) {
           var hit = hitTest(renderNodes, p[0], p[1]);
           if (hit) openNode(hit.sim);
@@ -603,8 +646,35 @@ import {
 
       function onPointerLeave(event) {
         if (pointer || event.pointerType === "touch") return;
-        lensTarget = [width / 2, height / 2];
         updateHoverInfo(null);
+      }
+
+      // The focus lens watches the mouse across the whole page, so it can start working before
+      // the mouse reaches the graph.
+      function onWindowPointerMove(event) {
+        if (lensMode !== "focus" || event.pointerType === "touch") return;
+        if (pointer && event.pointerId === pointer.id) return;
+        var rect = canvas.getBoundingClientRect();
+        var target = lensStrength(
+          distanceOutside(
+            event.clientX,
+            event.clientY,
+            rect.left,
+            rect.top,
+            rect.left + rect.width,
+            rect.top + rect.height,
+          ),
+          lensReach,
+        );
+        if (target === 0 && strengthTarget === 0) return;
+        lensTarget = [event.clientX - rect.left, event.clientY - rect.top];
+        strengthTarget = target;
+        dirty = true;
+      }
+
+      function onDocumentMouseLeave() {
+        if (pointer) return;
+        strengthTarget = 0;
         dirty = true;
       }
 
@@ -613,6 +683,8 @@ import {
       canvas.addEventListener("pointerup", onPointerUp);
       canvas.addEventListener("pointercancel", onPointerUp);
       canvas.addEventListener("pointerleave", onPointerLeave);
+      window.addEventListener("pointermove", onWindowPointerMove, { passive: true });
+      document.documentElement.addEventListener("mouseleave", onDocumentMouseLeave);
 
       var scene = createScene();
       var sceneInput = {
@@ -621,6 +693,7 @@ import {
         hoveredId: null,
         options: sceneOptions,
         palette: palette,
+        bounds: { width: width, height: height, padding: 4 },
       };
 
       // One loop: step the physics, place everything through the fit and the lens, then build the
@@ -647,7 +720,7 @@ import {
 
         if (dirty) {
           dirty = false;
-          projectNodes(renderNodes, fit, lens);
+          projectNodes(renderNodes, fit, lens, lensEffect);
           sceneInput.hoveredId = hoveredNodeId;
           buildScene(sceneInput, scene);
           renderer.render(scene);
@@ -665,6 +738,8 @@ import {
         canvas.removeEventListener("pointerup", onPointerUp);
         canvas.removeEventListener("pointercancel", onPointerUp);
         canvas.removeEventListener("pointerleave", onPointerLeave);
+        window.removeEventListener("pointermove", onWindowPointerMove);
+        document.documentElement.removeEventListener("mouseleave", onDocumentMouseLeave);
         renderer.destroy();
       };
     }

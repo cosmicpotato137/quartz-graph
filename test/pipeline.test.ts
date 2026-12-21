@@ -4,6 +4,9 @@ import { packShelves } from "../src/components/scripts/labels";
 import { buildGraphModel, type ContentDetails } from "../src/components/scripts/layout";
 import {
   clampCentre,
+  distanceOutside,
+  labelRange,
+  lensStrength,
   project,
   unproject,
   visibility,
@@ -21,6 +24,7 @@ import {
   applyHover,
   buildScene,
   hitTest,
+  labelScale,
   layoutNodeScale,
   projectNodes,
   type RenderLink,
@@ -123,7 +127,7 @@ function renderNode(id: string, x: number, y: number, color: RGB, radius = 10): 
   return {
     sim: { id, x, y, radius },
     // Already projected: tests place nodes directly in screen pixels at scale 1.
-    screen: { x, y, scale: 1, visibility: 1 },
+    screen: { x, y, scale: 1, visibility: 1, labelRange: 1 },
     shape: SHAPE_DISC,
     fill: color,
     stroke: color,
@@ -350,8 +354,37 @@ describe("lens", () => {
     const l = lens("scroll");
     const far = project(l, W / 2 + 2000, H / 2);
     expect(far.scale).toBeLessThan(0.01);
-    expect(visibility(10 * far.scale)).toBe(0);
-    expect(visibility(10 * project(l, W / 2, H / 2).scale)).toBe(1);
+    expect(visibility(far.scale, 0.75)).toBe(0);
+    expect(visibility(project(l, W / 2, H / 2).scale, 0.75)).toBe(1);
+  });
+
+  it("focus: hides nodes the lens squeezes against the rim, and only once it is strong", () => {
+    const strong = { ...lens("focus"), magnification: 5 };
+    // Rim scale is 1 / sqrt(m): 0.45 at m = 5, under two thirds of 0.75.
+    expect(visibility(project(strong, W - 10, H / 2).scale, 0.75)).toBe(0);
+    expect(visibility(project(strong, W / 2 + 20, H / 2).scale, 0.75)).toBe(1);
+    const off = { ...strong, magnification: 1 };
+    expect(visibility(project(off, W - 10, H / 2).scale, 0.75)).toBe(1);
+    expect(visibility(0.01, 0)).toBe(1);
+  });
+
+  it("works the focus lens from `reach` pixels outside the canvas, linearly", () => {
+    expect(distanceOutside(50, 50, 0, 0, 100, 100)).toBe(0);
+    expect(distanceOutside(130, 140, 0, 0, 100, 100)).toBe(50);
+    expect(lensStrength(0, 50)).toBe(1);
+    expect(lensStrength(10, 50)).toBeCloseTo(0.8);
+    expect(lensStrength(25, 50)).toBeCloseTo(0.5);
+    expect(lensStrength(50, 50)).toBe(0);
+    expect(lensStrength(80, 50)).toBe(0);
+    expect(lensStrength(1, 0)).toBe(0);
+  });
+
+  it("fades labels out away from the lens centre", () => {
+    expect(labelRange(100, 160)).toBe(1);
+    expect(labelRange(200, 160)).toBeGreaterThan(0);
+    expect(labelRange(200, 160)).toBeLessThan(1);
+    expect(labelRange(240, 160)).toBe(0);
+    expect(labelRange(1e6, 0)).toBe(1);
   });
 
   it("keeps a moving focus inside the margin", () => {
@@ -361,7 +394,19 @@ describe("lens", () => {
   it("projects nodes through the fit and the lens", () => {
     const n = renderNode("a", 5, -5, red);
     projectNodes([n], { k: 1, x: W / 2 - 5, y: H / 2 + 5 }, lens("focus"));
-    expect(n.screen).toEqual({ x: W / 2, y: H / 2, scale: 2.5, visibility: 1 });
+    expect(n.screen).toEqual({ x: W / 2, y: H / 2, scale: 2.5, visibility: 1, labelRange: 1 });
+  });
+
+  it("limits labels to a range around the lens centre as the lens strengthens", () => {
+    const near = renderNode("near", W / 2 + 20, H / 2, red);
+    const far = renderNode("far", W - 20, H / 2, red);
+    const fit = { k: 1, x: 0, y: 0 };
+    const effect = { hideScale: 0, labelRadius: 50, labelStrength: 1 };
+    projectNodes([near, far], fit, lens("focus"), effect);
+    expect(near.screen.labelRange).toBe(1);
+    expect(far.screen.labelRange).toBe(0);
+    projectNodes([near, far], fit, lens("focus"), { ...effect, labelStrength: 0.25 });
+    expect(far.screen.labelRange).toBeCloseTo(0.75);
   });
 
   it("draws nodes smaller when a big layout is squeezed to fit, but not as much smaller", () => {
@@ -370,6 +415,29 @@ describe("lens", () => {
     expect(n.screen.x).toBeCloseTo(W / 2);
     expect(n.screen.scale).toBeCloseTo(2.5 * 0.5);
     expect(layoutNodeScale(100)).toBeCloseTo(Math.SQRT2);
+  });
+});
+
+describe("labels", () => {
+  it("grow more slowly than their nodes once magnified", () => {
+    expect(labelScale(0.5)).toBe(0.5);
+    expect(labelScale(4)).toBe(2);
+  });
+
+  it("stay inside the canvas", () => {
+    const corner = renderNode("corner", 5, 295, red);
+    const input: SceneInput = {
+      ...setup(),
+      nodes: [corner],
+      links: [],
+      bounds: { width: 400, height: 300, padding: 4 },
+    };
+    const scene = buildScene(input);
+    const d = scene.labels.view();
+    expect(scene.labels.count).toBe(1);
+    expect(d[0]).toBe(4);
+    expect(d[1]! + d[3]!).toBeLessThanOrEqual(296);
+    expect(d[1]!).toBeLessThan(295);
   });
 });
 

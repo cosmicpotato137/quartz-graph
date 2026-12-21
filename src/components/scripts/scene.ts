@@ -4,7 +4,7 @@
 // look the same wherever the lens makes nodes bigger or smaller.
 
 import { mixRgb, type RGB } from "./color";
-import { project, visibility, type Lens } from "./lens";
+import { labelRange, project, visibility, type Lens } from "./lens";
 import { textAlpha } from "./obsidian";
 
 /** A growable Float32Array of fixed-size instance records. */
@@ -84,6 +84,8 @@ export interface ScreenPosition {
   scale: number;
   /** 1 when fully shown, falling to 0 as the node shrinks away near the rim. */
   visibility: number;
+  /** Label opacity from the node's distance to the lens centre: 1 nearby, 0 out of range. */
+  labelRange: number;
 }
 
 export interface RenderNode {
@@ -162,7 +164,6 @@ export function createScene(): Scene {
   };
 }
 
-/** Runs every node through the fit and the lens, filling in its `screen` position. */
 /**
  * How big nodes are drawn for a layout scaled by `k` to fit the canvas. Like Obsidian, nodes shrink
  * more slowly than the layout, so a big graph squeezed into a small canvas stays readable without
@@ -172,15 +173,42 @@ export function layoutNodeScale(k: number): number {
   return Math.sqrt(Math.min(k, 2));
 }
 
+/** How the lens hides nodes and labels; see `visibility` and `labelRange` in lens.ts. */
+export interface LensEffect {
+  /** Nodes shrunk below this fraction of their plain size fade out. 0 never hides them. */
+  hideScale: number;
+  /** Labels fade out beyond this many pixels from the lens centre. 0 shows them all. */
+  labelRadius: number;
+  /** 0..1: how much the label range applies (it follows the lens strength). */
+  labelStrength: number;
+}
+
+export const NO_LENS_EFFECT: LensEffect = { hideScale: 0, labelRadius: 0, labelStrength: 0 };
+
 /** Runs every node through the fit and the lens, filling in its `screen` position. */
-export function projectNodes(nodes: RenderNode[], fit: Fit, lens: Lens) {
+export function projectNodes(
+  nodes: RenderNode[],
+  fit: Fit,
+  lens: Lens,
+  effect: LensEffect = NO_LENS_EFFECT,
+) {
   const base = layoutNodeScale(fit.k);
   for (const n of nodes) {
     const s = n.screen;
     project(lens, (n.sim.x ?? 0) * fit.k + fit.x, (n.sim.y ?? 0) * fit.k + fit.y, s);
+    s.visibility = visibility(s.scale, effect.hideScale);
     s.scale *= base;
-    s.visibility = visibility(n.sim.radius * s.scale);
+    const range = labelRange(Math.hypot(s.x - lens.cx, s.y - lens.cy), effect.labelRadius);
+    s.labelRange = 1 + (range - 1) * effect.labelStrength;
   }
+}
+
+/**
+ * Labels grow with their node up to its plain size, then more slowly (with the square root), so
+ * text under a strong lens stays readable instead of filling the canvas.
+ */
+export function labelScale(scale: number): number {
+  return scale <= 1 ? scale : Math.sqrt(scale);
 }
 
 /** Marks the hovered node, its links and its neighbours as active. */
@@ -219,6 +247,8 @@ export interface SceneInput {
   hoveredId: string | null;
   options: SceneOptions;
   palette: ScenePalette;
+  /** When set, labels are kept this far inside a canvas of this size rather than cut off. */
+  bounds?: { width: number; height: number; padding: number };
 }
 
 function put3(d: Float32Array, o: number, c: RGB) {
@@ -378,31 +408,49 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       hoveredNode = n;
       continue;
     }
-    // Labels fade in as the lens makes their node bigger.
+    // Labels fade in as the lens makes their node bigger, and out away from the lens centre.
     const alpha =
       textAlpha(n.screen.scale, opts.textFadeThreshold) *
       (nodeDimmed(n) ? 0.2 : 1) *
-      n.screen.visibility;
-    if (alpha > HIDDEN) pushLabel(scene, n, n.screen.scale, alpha);
+      n.screen.visibility *
+      n.screen.labelRange;
+    if (alpha > HIDDEN) pushLabel(scene, n, labelScale(n.screen.scale), alpha, input.bounds);
   }
   // The hovered label goes last, on top, and is always readable.
   if (hoveredNode && hoveredNode.screen.visibility > HIDDEN) {
-    pushLabel(scene, hoveredNode, Math.max(hoveredNode.screen.scale, 1), 1);
+    const scale = Math.max(labelScale(hoveredNode.screen.scale), 1);
+    pushLabel(scene, hoveredNode, scale, 1, input.bounds);
   }
 
   return scene;
 }
 
-function pushLabel(scene: Scene, n: RenderNode, scale: number, alpha: number) {
+function pushLabel(
+  scene: Scene,
+  n: RenderNode,
+  scale: number,
+  alpha: number,
+  bounds: SceneInput["bounds"],
+) {
   const rect = n.label;
   if (!rect || rect.w <= 0) return;
   const w = rect.w * scale;
   const h = rect.h * scale;
+  const r = n.sim.radius * n.screen.scale;
+  // Centred under the node.
+  let x = n.screen.x - w / 2;
+  let y = n.screen.y + r + 5 * scale;
+  if (bounds) {
+    // Slide labels back inside the canvas, and put them above a node near the bottom edge.
+    const pad = bounds.padding;
+    x = Math.min(Math.max(x, pad), Math.max(pad, bounds.width - pad - w));
+    if (y + h > bounds.height - pad) y = n.screen.y - r - 5 * scale - h;
+    y = Math.max(y, pad);
+  }
   const o = scene.labels.alloc();
   const d = scene.labels.data;
-  // Centred under the node.
-  d[o] = n.screen.x - w / 2;
-  d[o + 1] = n.screen.y + n.sim.radius * n.screen.scale + 5 * scale;
+  d[o] = x;
+  d[o + 1] = y;
   d[o + 2] = w;
   d[o + 3] = h;
   d[o + 4] = rect.u0;

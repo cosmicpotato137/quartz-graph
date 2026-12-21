@@ -105,8 +105,18 @@ interface D3Config {
     organicGlow: number;
     /** "focus" magnifies around the mouse, "scroll" drags the graph under a fixed lens; "auto" picks by device */
     lens: "auto" | "focus" | "scroll";
-    /** How much bigger nodes are at the lens centre (1 to 8) */
+    /** How much bigger nodes are at the lens centre (1 to 16) */
     lensMagnification: number;
+    /** Pixels outside the graph at which the mouse starts working the lens (0 = only over the graph) */
+    lensReach: number;
+    /** Pixels between the canvas edge and the box nodes are kept in */
+    lensInset: number;
+    /** Nodes shrunk below this fraction of their plain size fade out (0 to 1; 0 = never) */
+    lensHideScale: number;
+    /** Labels show within this many pixels of the lens centre (0 = everywhere) */
+    lensLabelRadius: number;
+    /** How gently the lens follows the mouse (0 = instantly, 0.95 = very slowly) */
+    lensSmoothing: number;
   };
   forces: {
     /** Pull towards the centre (0 to 1) */
@@ -159,15 +169,40 @@ bigger or smaller. On a dense graph that can make the membrane spongy; lower `or
 
 There is no zooming or panning. The whole graph is always fitted inside the canvas, and a radial lens decides how big
 each node is drawn, in the spirit of M. C. Escher's _Circle Limit_ prints: nodes are largest at the lens centre and
-shrink towards the rim, which they never cross.
+shrink towards the rim, which they never cross. Nodes squeezed small enough near the rim fade away.
 
 - **`focus`** (default with a mouse) - the lens follows the pointer, so the nodes under it grow and spread apart while
-  the rest compress towards the edges. With the pointer outside, it rests at the centre. Nodes can still be dragged.
+  the rest compress towards the edges. It wakes up as the mouse comes near the graph: nothing at `lensReach` pixels
+  away, growing in a straight line to full strength at the graph's edge. Nodes can still be dragged.
 - **`scroll`** (default on touch screens) - the lens stays at the centre, starting on the current page. Dragging moves
   the graph underneath it, with momentum, like the Apple Watch app grid: nodes are large in the middle, shrink towards
   the edges, and fade out once they're too small. Tap a node to open it.
 
-`lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise.
+`lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise. The global graph
+opens as a square, so the lens has as much room in every direction.
+
+### Tuning the lens
+
+All of these go under `display`, separately for `localGraph` and `globalGraph`.
+
+| Setting             | Default  | What it does                                                                                                                                                                                                                                                                       |
+| ------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lens`              | `"auto"` | `"focus"`, `"scroll"`, or `"auto"` to pick by device.                                                                                                                                                                                                                              |
+| `lensMagnification` | `5`      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                   |
+| `lensReach`         | `50`     | `focus` only. How many pixels outside the graph the mouse starts working the lens. Strength rises linearly from nothing at this distance to full at the graph's edge, and stays full inside. 0 only works the lens while the mouse is over the graph.                              |
+| `lensInset`         | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                        |
+| `lensHideScale`     | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder. |
+| `lensLabelRadius`   | `160`    | Labels are shown within this many pixels of the lens centre and fade out by 1.5 times that, so only the area you're looking at is labelled. In `focus` mode this follows the lens strength, so with the mouse away every label is back. 0 shows every label.                       |
+| `lensSmoothing`     | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                              |
+
+These existing settings also change how the lens looks:
+
+- `scale` spreads the graph out (above 1) or packs it in (below 1) before the lens is applied.
+- `nodeSize` sets the plain node size that the lens magnifies or shrinks.
+- `textFadeThreshold` and `fontSize` decide when labels fade in as their node grows, and how big they are. Labels grow
+  with their node up to its plain size, then more slowly (by the square root), so text stays readable at high
+  magnification.
+- `organicBlend` sets the membrane's smoothing, a fixed number of pixels; lower it if a squeezed rim looks spongy.
 
 ```yaml title="quartz.config.yaml"
 plugins:
@@ -175,8 +210,15 @@ plugins:
     options:
       globalGraph:
         display:
+          lens: focus
+          lensMagnification: 8 # a very strong zoom
+          lensReach: 120 # start reacting further away
+          lensHideScale: 0.75 # hide fewer nodes at the rim
+          lensLabelRadius: 0 # label everything
+      localGraph:
+        display:
           lens: scroll # Apple Watch-style everywhere
-          lensMagnification: 3.5 # bigger nodes at the centre
+          lensMagnification: 3
 ```
 
 ## External Links
@@ -220,7 +262,7 @@ By default, the local graph:
 By default, the global graph:
 
 - Shows all connections (depth: -1)
-- Opens in fullscreen modal when clicking the graph icon
+- Opens in a square modal when clicking the graph icon
 - Keyboard shortcut: `Ctrl/Cmd + G`
 - Focus on hover enabled (dims non-connected nodes)
 - External links shown as nodes

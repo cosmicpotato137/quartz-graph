@@ -60,7 +60,12 @@ describe("mergeGraphConfig", () => {
       organicBlend: 1,
       organicGlow: 0.25,
       lens: "auto",
-      lensMagnification: 2.5,
+      lensMagnification: 5,
+      lensReach: 50,
+      lensInset: 24,
+      lensHideScale: 0.9,
+      lensLabelRadius: 160,
+      lensSmoothing: 0.7,
     },
     forces: { centreForce: 0.52, repelForce: 10, linkForce: 1, linkDistance: 250 },
   };
