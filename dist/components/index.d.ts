@@ -28,11 +28,21 @@ interface GraphDisplayOptions {
     /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 16. */
     lensMagnification: number;
     /**
-     * Focus lens: how far outside the graph, in pixels, the mouse starts to work the lens. It does
-     * nothing at this distance and grows in a straight line to full strength at the graph's edge.
-     * 0 only works the lens while the mouse is over the graph.
+     * Focus lens: how far outside the graph, in pixels, the mouse starts to draw nodes towards
+     * itself. The pull grows in a straight line from nothing at this distance to `lensPull` at the
+     * graph's edge; once the mouse is inside, the lens magnifies instead. 0 turns the pull off.
      */
     lensReach: number;
+    /**
+     * Focus lens: how strongly nodes are drawn towards a mouse approaching from outside, 0 to 0.9.
+     * 0 leaves them still until the mouse enters.
+     */
+    lensPull: number;
+    /**
+     * How far the node nearest the lens centre draws its linked nodes in towards itself, as a
+     * fraction of the way, 0 to 0.9. Display only: the layout itself doesn't change.
+     */
+    lensLinkPull: number;
     /**
      * Gap in pixels between the canvas edge and the box nodes are confined to, so nodes and their
      * labels near the rim aren't cut off.

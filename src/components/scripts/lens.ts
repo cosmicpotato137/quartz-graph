@@ -9,7 +9,8 @@
 //
 // - "focus" (desktop): a Sarkar-Brown fisheye, f(x) = (m x) / ((m - 1) x + 1) for x in 0..1. It
 //   follows the mouse; the layout is fitted to the canvas, so the rim stays put while the area
-//   under the pointer is magnified m times.
+//   under the pointer is magnified m times. With m below 1 the same map runs in reverse: space is
+//   drawn in towards the centre, which pulls the graph towards a mouse approaching from outside.
 // - "scroll" (touch): f(x) = tanh(m x) for any x, around the canvas centre. The layout is bigger
 //   than the canvas and is dragged underneath the lens; the whole plane squeezes into the canvas,
 //   and nodes far from the centre shrink until they vanish, like the Apple Watch app grid.
@@ -26,7 +27,10 @@ export interface Lens {
   /** Lens centre in CSS pixels. */
   cx: number;
   cy: number;
-  /** Magnification at the centre, at least 1. */
+  /**
+   * Magnification at the centre. At least 1 for "scroll"; "focus" also takes values down to 0.05,
+   * which contract the graph towards the centre instead.
+   */
   magnification: number;
 }
 
@@ -55,7 +59,7 @@ export function boundaryDistance(lens: Lens, dx: number, dy: number): number {
 }
 
 function magnificationOf(lens: Lens) {
-  return Math.max(1, lens.magnification);
+  return Math.max(lens.mode === "focus" ? 0.05 : 1, lens.magnification);
 }
 
 /** Maps layout point (ux, uy), in canvas pixels, to the screen. Writes into and returns `out`. */
@@ -72,7 +76,7 @@ export function project(
   if (r < 1e-9) {
     out.x = lens.cx;
     out.y = lens.cy;
-    out.scale = m;
+    out.scale = Math.max(m, 1);
     return out;
   }
   const nx = dx / r;
@@ -92,7 +96,8 @@ export function project(
   }
   out.x = lens.cx + nx * f * b;
   out.y = lens.cy + ny * f * b;
-  out.scale = Math.sqrt(fPrime * (f / x));
+  // A contracting lens only moves nodes: shrinking them as they gather would hide the pull.
+  out.scale = m < 1 ? 1 : Math.sqrt(fPrime * (f / x));
   return out;
 }
 

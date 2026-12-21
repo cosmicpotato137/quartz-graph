@@ -107,8 +107,12 @@ interface D3Config {
     lens: "auto" | "focus" | "scroll";
     /** How much bigger nodes are at the lens centre (1 to 16) */
     lensMagnification: number;
-    /** Pixels outside the graph at which the mouse starts working the lens (0 = only over the graph) */
+    /** Pixels outside the graph at which the mouse starts drawing nodes towards itself (0 = off) */
     lensReach: number;
+    /** How strongly nodes move towards a mouse approaching from outside (0 to 0.9) */
+    lensPull: number;
+    /** How far the node nearest the lens draws its linked nodes in (0 to 0.9) */
+    lensLinkPull: number;
     /** Pixels between the canvas edge and the box nodes are kept in */
     lensInset: number;
     /** Nodes shrunk below this fraction of their plain size fade out (0 to 1; 0 = never) */
@@ -169,11 +173,12 @@ bigger or smaller. On a dense graph that can make the membrane spongy; lower `or
 
 There is no zooming or panning. The whole graph is always fitted inside the canvas, and a radial lens decides how big
 each node is drawn, in the spirit of M. C. Escher's _Circle Limit_ prints: nodes are largest at the lens centre and
-shrink towards the rim, which they never cross. Nodes squeezed small enough near the rim fade away.
+shrink towards the rim, which they never cross. Nodes squeezed small enough near the rim fade away, and the node
+nearest the lens centre draws the nodes it links to in around itself.
 
-- **`focus`** (default with a mouse) - the lens follows the pointer, so the nodes under it grow and spread apart while
-  the rest compress towards the edges. It wakes up as the mouse comes near the graph: nothing at `lensReach` pixels
-  away, growing in a straight line to full strength at the graph's edge. Nodes can still be dragged.
+- **`focus`** (default with a mouse) - as the mouse comes within `lensReach` pixels of the graph, the nodes drift
+  towards it, more the closer it gets. Once it's inside, the lens follows the pointer: the nodes under it grow and
+  spread apart while the rest compress towards the edges. Nodes can still be dragged.
 - **`scroll`** (default on touch screens) - the lens stays at the centre, starting on the current page. Dragging moves
   the graph underneath it, with momentum, like the Apple Watch app grid: nodes are large in the middle, shrink towards
   the edges, and fade out once they're too small. Tap a node to open it.
@@ -189,7 +194,9 @@ All of these go under `display`, separately for `localGraph` and `globalGraph`.
 | ------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `lens`              | `"auto"` | `"focus"`, `"scroll"`, or `"auto"` to pick by device.                                                                                                                                                                                                                              |
 | `lensMagnification` | `5`      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                   |
-| `lensReach`         | `50`     | `focus` only. How many pixels outside the graph the mouse starts working the lens. Strength rises linearly from nothing at this distance to full at the graph's edge, and stays full inside. 0 only works the lens while the mouse is over the graph.                              |
+| `lensReach`         | `50`     | `focus` only. How many pixels outside the graph the mouse starts drawing nodes towards itself. The pull grows linearly from nothing at this distance to `lensPull` at the graph's edge. Inside, the lens magnifies instead, easing over without a jump. 0 turns the pull off.      |
+| `lensPull`          | `0.4`    | `focus` only. How strongly nodes move towards a mouse approaching from outside, 0 to 0.9. The lens runs in reverse: space contracts towards the point on the edge nearest the mouse, so nodes in the middle of the graph move furthest.                                            |
+| `lensLinkPull`      | `0.5`    | How far the node nearest the lens centre draws its linked nodes in, as a fraction of the way to it, 0 to 0.9. When a different node becomes the nearest, the pull hands over smoothly. It only changes what's drawn, not the layout. 0 turns it off.                               |
 | `lensInset`         | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                        |
 | `lensHideScale`     | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder. |
 | `lensLabelRadius`   | `160`    | Labels are shown within this many pixels of the lens centre and fade out by 1.5 times that, so only the area you're looking at is labelled. In `focus` mode this follows the lens strength, so with the mouse away every label is back. 0 shows every label.                       |
@@ -212,7 +219,9 @@ plugins:
         display:
           lens: focus
           lensMagnification: 8 # a very strong zoom
-          lensReach: 120 # start reacting further away
+          lensReach: 120 # start drawing nodes in from further away
+          lensPull: 0.6 # and draw them in harder
+          lensLinkPull: 0.8 # pull the focused node's links in tight
           lensHideScale: 0.75 # hide fewer nodes at the rim
           lensLabelRadius: 0 # label everything
       localGraph:

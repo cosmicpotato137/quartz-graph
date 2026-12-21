@@ -73,6 +73,8 @@ export interface PositionedNode {
   id: string;
   x?: number;
   y?: number;
+  /** Set while the node is pinned, e.g. held by the pointer. */
+  fx?: number | null;
   radius: number;
 }
 
@@ -101,6 +103,8 @@ export interface RenderNode {
   label: LabelRect | null;
   /** True for the hovered node and its neighbours. */
   active: boolean;
+  /** Display-only offset from the physics position, in world units (see `pullNeighbours`). */
+  shift?: { x: number; y: number };
 }
 
 export interface RenderLink {
@@ -195,7 +199,9 @@ export function projectNodes(
   const base = layoutNodeScale(fit.k);
   for (const n of nodes) {
     const s = n.screen;
-    project(lens, (n.sim.x ?? 0) * fit.k + fit.x, (n.sim.y ?? 0) * fit.k + fit.y, s);
+    const wx = (n.sim.x ?? 0) + (n.shift?.x ?? 0);
+    const wy = (n.sim.y ?? 0) + (n.shift?.y ?? 0);
+    project(lens, wx * fit.k + fit.x, wy * fit.k + fit.y, s);
     s.visibility = visibility(s.scale, effect.hideScale);
     s.scale *= base;
     const range = labelRange(Math.hypot(s.x - lens.cx, s.y - lens.cy), effect.labelRadius);
@@ -209,6 +215,50 @@ export function projectNodes(
  */
 export function labelScale(scale: number): number {
   return scale <= 1 ? scale : Math.sqrt(scale);
+}
+
+/** The node whose physics position is closest to world point (x, y), or null. */
+export function closestNode(nodes: RenderNode[], x: number, y: number): RenderNode | null {
+  let best: RenderNode | null = null;
+  let bestDist = Infinity;
+  for (const n of nodes) {
+    const d = Math.hypot((n.sim.x ?? 0) - x, (n.sim.y ?? 0) - y);
+    if (d < bestDist) {
+      best = n;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Draws each focused node's neighbours in towards it, for display only: a neighbour moves
+ * `amount` times the focused node's weight of the way there. Weights let a new focus fade in
+ * while the old one fades out. Pinned nodes stay put. Overwrites `shift` on every node.
+ */
+export function pullNeighbours(
+  nodes: RenderNode[],
+  neighbours: Map<RenderNode, RenderNode[]>,
+  weights: Map<RenderNode, number>,
+  amount: number,
+) {
+  for (const n of nodes) {
+    if (n.shift) {
+      n.shift.x = 0;
+      n.shift.y = 0;
+    } else {
+      n.shift = { x: 0, y: 0 };
+    }
+  }
+  if (!(amount > 0)) return;
+  for (const [focus, weight] of weights) {
+    const t = Math.min(1, amount * weight);
+    for (const nb of neighbours.get(focus) ?? []) {
+      if (nb === focus || nb.sim.fx != null || !nb.shift) continue;
+      nb.shift.x += t * ((focus.sim.x ?? 0) - (nb.sim.x ?? 0));
+      nb.shift.y += t * ((focus.sim.y ?? 0) - (nb.sim.y ?? 0));
+    }
+  }
 }
 
 /** Marks the hovered node, its links and its neighbours as active. */

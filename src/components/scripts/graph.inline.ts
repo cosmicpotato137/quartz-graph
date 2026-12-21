@@ -23,11 +23,13 @@ import {
   SHAPE_DISC,
   applyHover,
   buildScene,
+  closestNode,
   createScene,
   hitTest,
   labelScale,
   layoutNodeScale,
   projectNodes,
+  pullNeighbours,
 } from "./scene";
 
 // The graph runs in two stages each frame. Compute: the graph model (layout.ts), a d3-force physics
@@ -291,6 +293,12 @@ import {
         16,
       );
       var lensReach = Math.max(0, numberOr(display.lensReach, defaultDisplayOptions.lensReach));
+      var lensPull = clamp(numberOr(display.lensPull, defaultDisplayOptions.lensPull), 0, 0.9);
+      var linkPull = clamp(
+        numberOr(display.lensLinkPull, defaultDisplayOptions.lensLinkPull),
+        0,
+        0.9,
+      );
       var lensInset = clamp(
         numberOr(display.lensInset, defaultDisplayOptions.lensInset),
         0,
@@ -375,11 +383,28 @@ import {
         cy: height / 2,
         magnification: lensMode === "focus" ? 1 : magnification,
       };
-      // Where the focus lens is heading (the pointer), and how strongly it works: 0 with the mouse
-      // `lensReach` pixels or more outside the canvas, rising linearly to 1 at its edge.
+      // Where the focus lens is heading (the pointer), and its magnification. With the mouse inside
+      // the canvas that's `magnification`; outside, it dips below 1 so the lens contracts the graph
+      // towards the mouse, from nothing `lensReach` pixels away to `lensPull` at the edge.
+      // `strength` is 1 once the mouse is inside and 0 outside; labels and link pulls follow it.
       var lensTarget = [width / 2, height / 2];
+      var lensMag = lens.magnification;
+      var magTarget = lensMag;
       var strength = lensMode === "focus" ? 0 : 1;
       var strengthTarget = strength;
+      // The node nearest the lens centre draws its neighbours in. Weights fade a new focus in and
+      // the previous one out.
+      var neighbours = new Map();
+      var focusWeights = new Map();
+      renderLinks.forEach(function (link) {
+        if (link.source === link.target) return;
+        if (!neighbours.has(link.source)) neighbours.set(link.source, []);
+        if (!neighbours.has(link.target)) neighbours.set(link.target, []);
+        if (neighbours.get(link.source).indexOf(link.target) < 0) {
+          neighbours.get(link.source).push(link.target);
+          neighbours.get(link.target).push(link.source);
+        }
+      });
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
@@ -448,6 +473,8 @@ import {
 
       /** Eases the fit and the lens towards their targets; true if anything moved. */
       function stepView(dt) {
+        // Easing is per 60 fps frame, so the lens feels the same at any frame rate.
+        var e = firstFrame ? 1 : 1 - Math.pow(1 - lensEase, dt / (1000 / 60));
         var target = targetFit();
         var moved = false;
         if (firstFrame) {
@@ -477,19 +504,27 @@ import {
 
         if (lensMode === "focus") {
           var c = clampCentre(lens, lensTarget[0], lensTarget[1]);
-          // Easing is per 60 fps frame, so the lens feels the same at any frame rate.
-          var e = firstFrame || dragged ? 1 : 1 - Math.pow(1 - lensEase, dt / (1000 / 60));
-          var lx = lens.cx + (c[0] - lens.cx) * e;
-          var ly = lens.cy + (c[1] - lens.cy) * e;
+          var ec = dragged ? 1 : e;
+          var lx = lens.cx + (c[0] - lens.cx) * ec;
+          var ly = lens.cy + (c[1] - lens.cy) * ec;
           var ls = strength + (strengthTarget - strength) * e;
           if (Math.abs(ls - strengthTarget) < 1e-3) ls = strengthTarget;
-          if (Math.abs(lx - lens.cx) > 0.01 || Math.abs(ly - lens.cy) > 0.01 || ls !== strength) {
+          // Easing the magnification through 1 turns the pull into the lens without a jump.
+          var lm = lensMag + (magTarget - lensMag) * e;
+          if (Math.abs(lm - magTarget) < 1e-3) lm = magTarget;
+          if (
+            Math.abs(lx - lens.cx) > 0.01 ||
+            Math.abs(ly - lens.cy) > 0.01 ||
+            ls !== strength ||
+            lm !== lensMag
+          ) {
             moved = true;
           }
           lens.cx = lx;
           lens.cy = ly;
           strength = ls;
-          lens.magnification = 1 + (magnification - 1) * strength;
+          lensMag = lm;
+          lens.magnification = lensMag;
           lensEffect.labelStrength = strength;
         } else if (!pointer && (velocity[0] !== 0 || velocity[1] !== 0)) {
           // Momentum after a fling, slowing down like a scroll view.
@@ -500,8 +535,27 @@ import {
           if (Math.hypot(velocity[0], velocity[1]) < 0.01) velocity = [0, 0];
           moved = true;
         }
+        if (stepFocus(e)) moved = true;
         firstFrame = false;
         return moved;
+      }
+
+      /** Fades the link pull onto the node nearest the lens centre; true if it changed. */
+      function stepFocus(e) {
+        var changed = false;
+        var focus =
+          linkPull > 0 && strength > 0
+            ? closestNode(renderNodes, (lens.cx - fit.x) / fit.k, (lens.cy - fit.y) / fit.k)
+            : null;
+        if (focus && !focusWeights.has(focus)) focusWeights.set(focus, 0);
+        focusWeights.forEach(function (w, n) {
+          var next = w + ((n === focus ? 1 : 0) - w) * e;
+          if (n === focus && next > 0.999) next = 1;
+          if (next !== w) changed = true;
+          if (n !== focus && next < 1e-3) focusWeights.delete(n);
+          else focusWeights.set(n, next);
+        });
+        return changed;
       }
 
       /** Scroll lens: moves the graph by a screen-space delta, one to one at the centre. */
@@ -577,6 +631,7 @@ import {
         if (lensMode === "focus") {
           lensTarget = p;
           strengthTarget = 1;
+          magTarget = magnification;
           if (hit && enableDrag) {
             // Reheat the way Obsidian does while a node is held, rather than at full strength.
             dragged = hit.sim;
@@ -635,7 +690,10 @@ import {
         }
         pointer = null;
         // A finger has no hover, so the focus lens lets go when it lifts.
-        if (lensMode === "focus" && event.pointerType !== "mouse") strengthTarget = 0;
+        if (lensMode === "focus" && event.pointerType !== "mouse") {
+          strengthTarget = 0;
+          magTarget = 1;
+        }
         if (event.type === "pointerup" && tap) {
           var hit = hitTest(renderNodes, p[0], p[1]);
           if (hit) openNode(hit.sim);
@@ -655,26 +713,28 @@ import {
         if (lensMode !== "focus" || event.pointerType === "touch") return;
         if (pointer && event.pointerId === pointer.id) return;
         var rect = canvas.getBoundingClientRect();
-        var target = lensStrength(
-          distanceOutside(
-            event.clientX,
-            event.clientY,
-            rect.left,
-            rect.top,
-            rect.left + rect.width,
-            rect.top + rect.height,
-          ),
-          lensReach,
+        var outside = distanceOutside(
+          event.clientX,
+          event.clientY,
+          rect.left,
+          rect.top,
+          rect.left + rect.width,
+          rect.top + rect.height,
         );
-        if (target === 0 && strengthTarget === 0) return;
+        // Inside: the full lens. Approaching from outside: a pull that grows linearly.
+        var nextMag = outside > 0 ? 1 - lensPull * lensStrength(outside, lensReach) : magnification;
+        var nextStrength = outside > 0 ? 0 : 1;
+        if (nextMag === magTarget && nextMag === 1 && nextStrength === strengthTarget) return;
         lensTarget = [event.clientX - rect.left, event.clientY - rect.top];
-        strengthTarget = target;
+        magTarget = nextMag;
+        strengthTarget = nextStrength;
         dirty = true;
       }
 
       function onDocumentMouseLeave() {
         if (pointer) return;
         strengthTarget = 0;
+        magTarget = 1;
         dirty = true;
       }
 
@@ -720,6 +780,7 @@ import {
 
         if (dirty) {
           dirty = false;
+          pullNeighbours(renderNodes, neighbours, focusWeights, linkPull * strength);
           projectNodes(renderNodes, fit, lens, lensEffect);
           sceneInput.hoveredId = hoveredNodeId;
           buildScene(sceneInput, scene);

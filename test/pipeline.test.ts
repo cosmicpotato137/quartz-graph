@@ -23,10 +23,12 @@ import {
   SHAPE_DISC,
   applyHover,
   buildScene,
+  closestNode,
   hitTest,
   labelScale,
   layoutNodeScale,
   projectNodes,
+  pullNeighbours,
   type RenderLink,
   type RenderNode,
   type SceneInput,
@@ -368,6 +370,20 @@ describe("lens", () => {
     expect(visibility(0.01, 0)).toBe(1);
   });
 
+  it("focus: below 1, draws everything towards the centre without shrinking it", () => {
+    const l = { ...lens("focus", 10, H / 2), magnification: 0.6 };
+    for (const ux of [60, 150, 300]) {
+      const p = project(l, ux, H / 2);
+      expect(p.x).toBeLessThan(ux);
+      expect(p.x).toBeGreaterThan(10);
+      expect(p.scale).toBe(1);
+      const [bx] = unproject(l, p.x, p.y);
+      expect(bx).toBeCloseTo(ux, 6);
+    }
+    // The rim stays where it is.
+    expect(project(l, W - 10, H / 2).x).toBeCloseTo(W - 10);
+  });
+
   it("works the focus lens from `reach` pixels outside the canvas, linearly", () => {
     expect(distanceOutside(50, 50, 0, 0, 100, 100)).toBe(0);
     expect(distanceOutside(130, 140, 0, 0, 100, 100)).toBe(50);
@@ -415,6 +431,42 @@ describe("lens", () => {
     expect(n.screen.x).toBeCloseTo(W / 2);
     expect(n.screen.scale).toBeCloseTo(2.5 * 0.5);
     expect(layoutNodeScale(100)).toBeCloseTo(Math.SQRT2);
+  });
+});
+
+describe("link pull", () => {
+  it("draws the focused node's neighbours in, and nothing else", () => {
+    const f = renderNode("f", 0, 0, red);
+    const a = renderNode("a", 100, 0, red);
+    const b = renderNode("b", 0, -40, red);
+    const far = renderNode("far", 300, 300, red);
+    const nodes = [f, a, b, far];
+    expect(closestNode(nodes, 10, 5)).toBe(f);
+    const neighbours = new Map([
+      [f, [a, b]],
+      [a, [f]],
+      [b, [f]],
+    ]);
+    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0.5);
+    expect(a.shift).toEqual({ x: -50, y: 0 });
+    expect(b.shift).toEqual({ x: 0, y: 20 });
+    expect(f.shift).toEqual({ x: 0, y: 0 });
+    expect(far.shift).toEqual({ x: 0, y: 0 });
+
+    // Shifts are display only, and a pinned node isn't moved.
+    projectNodes(
+      nodes,
+      { k: 1, x: 0, y: 0 },
+      { mode: "focus", width: 1000, height: 1000, margin: 0, cx: 0, cy: 0, magnification: 1 },
+    );
+    expect(a.screen.x).toBeCloseTo(50);
+    expect(a.sim.x).toBe(100);
+    a.sim.fx = 100;
+    pullNeighbours(nodes, neighbours, new Map([[f, 0.5]]), 0.5);
+    expect(a.shift).toEqual({ x: 0, y: 0 });
+    expect(b.shift).toEqual({ x: 0, y: 10 });
+    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0);
+    expect(b.shift).toEqual({ x: 0, y: 0 });
   });
 });
 
