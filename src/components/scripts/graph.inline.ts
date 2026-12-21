@@ -8,7 +8,7 @@ import {
 } from "@quartz-community/utils";
 import { parseRgb } from "./color";
 import { buildLabelAtlas } from "./labels";
-import { buildGraphModel, createSimulation, pulledLinkDistance } from "./layout";
+import { buildGraphModel, createSimulation, pulledLinkDistance, repelFromFocus } from "./layout";
 import {
   clamp,
   defaultDisplayOptions,
@@ -39,6 +39,10 @@ import {
   // Limits on how far the layout is scaled to fit the canvas (Obsidian's zoom range).
   var MIN_ZOOM = 1 / 128;
   var MAX_ZOOM = 8;
+  // Link pull: rest lengths are only updated once one moves by this fraction of the link distance,
+  // and each update warms the simulation to at least this alpha so the springs can follow.
+  var PULL_TOLERANCE = 0.01;
+  var PULL_ALPHA = 0.1;
 
   function numberOr(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
@@ -228,11 +232,14 @@ import {
         0,
         numberOr(forces.linkDistance, defaultForceOptions.linkDistance),
       );
+      var chargeStrength = repelStrength(
+        numberOr(forces.repelForce, defaultForceOptions.repelForce),
+      );
       var simulation = createSimulation(d3, model, {
         centreStrength: sliderToStrength(
           numberOr(forces.centreForce, defaultForceOptions.centreForce),
         ),
-        chargeStrength: repelStrength(numberOr(forces.repelForce, defaultForceOptions.repelForce)),
+        chargeStrength: chargeStrength,
         linkStrength: sliderToStrength(numberOr(forces.linkForce, defaultForceOptions.linkForce)),
         linkDistance: baseLinkDistance,
       });
@@ -307,6 +314,10 @@ import {
         0,
         numberOr(display.lensLinkPullRadius, defaultDisplayOptions.lensLinkPullRadius),
       );
+      // Hover is deliberately much stronger than merely passing close to a node.
+      var hoverLinkPull = Math.min(0.9, linkPull * 1.8);
+      var focusRepelStrength = clamp(-chargeStrength / 80, 6, 24);
+      var focusRepelReach = Math.max(200, baseLinkDistance * 3);
       var lensInset = clamp(
         numberOr(display.lensInset, defaultDisplayOptions.lensInset),
         0,
@@ -402,7 +413,13 @@ import {
       var strengthTarget = strength;
       // Links near the lens get shorter rest lengths, more the closer the lens is to either end.
       var pullWeightMap = new Map();
-      var linkDistancesPulled = false;
+      // The rest lengths the link force is using, by link index.
+      var restLengths = model.links.map(function () {
+        return baseLinkDistance;
+      });
+      var nextRestLengths = restLengths.slice();
+      // Set whenever nodes or the lens may have moved, so the pull weights need recomputing.
+      var pullStale = true;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
@@ -478,8 +495,8 @@ import {
         if (firstFrame) {
           fit = target;
           moved = true;
-        } else if (dragged) {
-          // Hold the fit still while a node is held, so the graph doesn't rescale under the pointer.
+        } else if (dragged || hoveredNodeId !== null) {
+          // Hold the fit while dragging or hovering, so focus forces don't zoom the node back out.
         } else {
           // In scroll mode the centre tracks the focus exactly, so dragging never lags.
           var ease = 0.15;
@@ -557,14 +574,48 @@ import {
       var pointer = null;
       // The node being dragged with the focus lens.
       var dragged = null;
+      // Hover pinning is separate from dragging so leaving hover never releases a held node.
+      var hoverPinned = null;
+      var hoverFocusIds = new Set();
+      simulation.force("hoverRepel", function (alpha) {
+        repelFromFocus(nodes, hoverFocusIds, focusRepelStrength, focusRepelReach, alpha);
+      });
       renderer.onRestored = function () {
         dirty = true;
       };
 
+      function releaseHoverPin() {
+        if (hoverPinned && hoverPinned !== dragged) {
+          hoverPinned.fx = null;
+          hoverPinned.fy = null;
+        }
+        hoverPinned = null;
+      }
+
+      function pinHoveredNode() {
+        if (hoveredNodeId !== null) {
+          var renderNode = renderById.get(hoveredNodeId);
+          hoverPinned = renderNode ? renderNode.sim : null;
+        }
+        if (hoverPinned && hoverPinned !== dragged) {
+          hoverPinned.fx = hoverPinned.x;
+          hoverPinned.fy = hoverPinned.y;
+        }
+      }
+
       function updateHoverInfo(newHoveredId) {
         if (newHoveredId === hoveredNodeId) return;
+        releaseHoverPin();
         hoveredNodeId = newHoveredId;
+        pinHoveredNode();
         applyHover(renderNodes, renderLinks, newHoveredId);
+        hoverFocusIds.clear();
+        for (var i = 0; i < renderNodes.length; i++) {
+          if (renderNodes[i].active) hoverFocusIds.add(renderNodes[i].sim.id);
+        }
+        simulation.alpha(Math.max(simulation.alpha(), 0.2));
+        if (!dragged) simulation.alphaTarget(newHoveredId !== null ? 0.18 : 0);
+        pullStale = true;
         canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
         dirty = true;
       }
@@ -667,6 +718,8 @@ import {
           dragged.fy = null;
           dragged = null;
         }
+        pinHoveredNode();
+        if (hoveredNodeId !== null) simulation.alphaTarget(0.18);
         pointer = null;
         // A finger has no hover, so the focus lens lets go when it lifts.
         if (lensMode === "focus" && event.pointerType !== "mouse") {
@@ -736,27 +789,46 @@ import {
       };
 
       function updateLinkPull() {
+        if (!pullStale) return;
+        pullStale = false;
+        var hovering = hoveredNodeId !== null;
         pullWeightMap.clear();
-        if (linkPull > 0 && strength > 0) {
+        if (!hovering && linkPull > 0 && strength > 0) {
           projectNodes(renderNodes, fit, lens, lensEffect);
           pullWeights(renderNodes, lens.cx, lens.cy, linkPullRadius, pullWeightMap);
         }
-
-        var active = pullWeightMap.size > 0;
-        if (active || linkDistancesPulled) {
-          // D3 caches these values when distance is set, so refresh them as the weights change.
-          // The normal link, repel, centre and collision forces then settle the shortened springs.
-          linkSpring.distance(function (link) {
-            return pulledLinkDistance(
+        var amount = linkPull * strength;
+        var change = 0;
+        for (var i = 0; i < model.links.length; i++) {
+          var link = model.links[i];
+          var d = baseLinkDistance;
+          if (hovering) {
+            var incident = link.source.id === hoveredNodeId || link.target.id === hoveredNodeId;
+            if (incident) d = pulledLinkDistance(baseLinkDistance, hoverLinkPull, 1, 0);
+          } else {
+            d = pulledLinkDistance(
               baseLinkDistance,
-              linkPull * strength,
+              amount,
               pullWeightMap.get(link.source.id) || 0,
               pullWeightMap.get(link.target.id) || 0,
             );
-          });
+          }
+          nextRestLengths[i] = d;
+          change = Math.max(change, Math.abs(d - restLengths[i]));
         }
-        linkDistancesPulled = active;
-        if (!dragged) simulation.alphaTarget(active ? 0.05 : 0);
+        // Only touch the simulation once a rest length has moved noticeably, so it can cool down
+        // and the graph goes idle while the lens rests.
+        if (!(change > PULL_TOLERANCE * Math.max(baseLinkDistance, 1))) return;
+        var swap = restLengths;
+        restLengths = nextRestLengths;
+        nextRestLengths = swap;
+        // D3 caches rest lengths when they're set, so hand it the new ones.
+        linkSpring.distance(function (_link, index) {
+          return restLengths[index];
+        });
+        // Wake the physics just enough for the springs to follow. Repulsion, centering and
+        // collision then rebalance the layout around the new lengths.
+        if (simulation.alpha() < PULL_ALPHA) simulation.alpha(PULL_ALPHA);
       }
 
       // One loop: update link rest lengths, step the physics, place everything through the fit and
@@ -768,11 +840,15 @@ import {
         var dt = Math.min(Math.max((now || performance.now()) - lastTime, 0), 50);
         lastTime = now || performance.now();
 
-        if (stepView(dt)) dirty = true;
+        if (stepView(dt)) {
+          dirty = true;
+          pullStale = true;
+        }
         updateLinkPull();
         if (simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
           dirty = true;
+          pullStale = true;
         }
         if (dragged && pointer) {
           // Re-pin every frame, so the held node sits exactly under the pointer.
@@ -796,6 +872,11 @@ import {
 
       return function () {
         stopAnimation = true;
+        if (hoverPinned) {
+          hoverPinned.fx = null;
+          hoverPinned.fy = null;
+        }
+        hoverFocusIds.clear();
         simulation.stop();
         canvas.removeEventListener("pointerdown", onPointerDown);
         canvas.removeEventListener("pointermove", onPointerMove);

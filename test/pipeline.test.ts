@@ -4,7 +4,9 @@ import { packShelves } from "../src/components/scripts/labels";
 import {
   buildGraphModel,
   pulledLinkDistance,
+  repelFromFocus,
   type ContentDetails,
+  type GraphNode,
 } from "../src/components/scripts/layout";
 import {
   clampCentre,
@@ -485,6 +487,7 @@ describe("link pull", () => {
     expect(pulledLinkDistance(250, 0.5, 1, 0)).toBe(125);
     expect(pulledLinkDistance(250, 0.5, 0, 1)).toBe(125);
     expect(pulledLinkDistance(250, 0.5, 0.5, 0)).toBe(187.5);
+    expect(pulledLinkDistance(250, 0.9, 1, 0)).toBeCloseTo(25);
     expect(pulledLinkDistance(250, 0.5, 0, 0)).toBe(250);
   });
 
@@ -508,6 +511,56 @@ describe("link pull", () => {
     expect(linked.sim.x).toBe(300);
     expect(linked.screen.x).toBeLessThan(400);
     expect(linked.screen.scale).toBeGreaterThan(originalScale);
+  });
+});
+
+describe("hover focus repulsion", () => {
+  function node(id: string, x: number, y = 0): GraphNode {
+    return { id, text: id, tags: [], external: false, tag: false, radius: 10, x, y, vx: 0, vy: 0 };
+  }
+
+  it("repels unrelated nodes from the nearest focused node, without moving the focus group", () => {
+    const a = node("a", 0);
+    const b = node("b", 100);
+    const nearB = node("near-b", 90);
+    const left = node("left", -50);
+    const far = node("far", 1000);
+    const nodes = [a, b, nearB, left, far];
+    repelFromFocus(nodes, new Set(["a", "b"]), 2, 300, 0.5);
+
+    // near-b is left of b, so b pushes it left even though a would push it right.
+    expect(nearB.vx).toBeLessThan(0);
+    expect(left.vx).toBeLessThan(0);
+    expect(far.vx).toBe(0);
+    expect(a.vx).toBe(0);
+    expect(b.vx).toBe(0);
+    expect(nodes.every((n) => n.vy === 0)).toBe(true);
+  });
+
+  it("uses a distance falloff and deterministically separates coincident nodes", () => {
+    const focus = node("focus", 0);
+    const near = node("near", 50);
+    const far = node("far", 150);
+    const nodes = [focus, near, far];
+    repelFromFocus(nodes, new Set(["focus"]), 2, 300, 0.5);
+    expect(near.vx!).toBeGreaterThan(far.vx!);
+    expect(far.vx!).toBeGreaterThan(0);
+
+    const coincident = node("coincident", 0);
+    repelFromFocus([focus, coincident], new Set(["focus"]), 2, 300, 0.5);
+    expect(Number.isFinite(coincident.vx)).toBe(true);
+    expect(Number.isFinite(coincident.vy)).toBe(true);
+    expect(Math.hypot(coincident.vx!, coincident.vy!)).toBeGreaterThan(0);
+  });
+
+  it("does nothing without a focus group, strength, or reach", () => {
+    const focus = node("focus", 0);
+    const other = node("other", 50);
+    repelFromFocus([focus, other], new Set(), 2, 300, 0.5);
+    repelFromFocus([focus, other], new Set(["focus"]), 0, 300, 0.5);
+    repelFromFocus([focus, other], new Set(["focus"]), 2, 0, 0.5);
+    expect(other.vx).toBe(0);
+    expect(other.vy).toBe(0);
   });
 });
 

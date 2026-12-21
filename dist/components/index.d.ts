@@ -40,7 +40,8 @@ interface GraphDisplayOptions {
     lensPull: number;
     /**
      * How much a link near the lens shortens its rest length, as a fraction of its normal length,
-     * 0 to 0.9. The force simulation balances the shorter links against all the other forces.
+     * 0 to 0.9. Hovering pins the node and amplifies this pull on its links, while unrelated nodes
+     * are repelled. The force simulation balances everything against the other forces.
      */
     lensLinkPull: number;
     /**

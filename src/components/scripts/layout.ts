@@ -14,7 +14,7 @@ export interface ExternalLink {
   text?: string;
 }
 
-/** A node as d3-force sees it: d3 fills in x, y, vx and vy, and fx/fy pin it while dragged. */
+/** A node as d3-force sees it: d3 fills in x, y, vx and vy, and fx/fy pin it while hovered or dragged. */
 export interface GraphNode {
   id: string;
   text: string;
@@ -180,6 +180,52 @@ export function pulledLinkDistance(
   targetWeight: number,
 ): number {
   return baseDistance * (1 - pull * Math.max(sourceWeight, targetWeight));
+}
+
+/**
+ * Pushes unrelated nodes away from the nearest node in the hovered neighbourhood. Using only the
+ * nearest focus node keeps a high-degree hover from producing an unbounded pile-up of forces.
+ */
+export function repelFromFocus(
+  nodes: GraphNode[],
+  focusIds: Set<string>,
+  strength: number,
+  reach: number,
+  alpha: number,
+): void {
+  if (focusIds.size === 0 || !(strength > 0) || !(reach > 0)) return;
+  const focus = nodes.filter((node) => focusIds.has(node.id));
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (focusIds.has(node.id)) continue;
+    const x = node.x ?? 0;
+    const y = node.y ?? 0;
+    let nearest: GraphNode | undefined;
+    let nearestDistance = Infinity;
+    let dx = 0;
+    let dy = 0;
+    for (const f of focus) {
+      const fx = x - (f.x ?? 0);
+      const fy = y - (f.y ?? 0);
+      const distance = Math.hypot(fx, fy);
+      if (distance < nearestDistance) {
+        nearest = f;
+        nearestDistance = distance;
+        dx = fx;
+        dy = fy;
+      }
+    }
+    if (!nearest || nearestDistance >= reach) continue;
+    if (nearestDistance < 1e-6) {
+      // Deterministically separate coincident nodes without introducing random movement.
+      dx = Math.cos(i + 1);
+      dy = Math.sin(i + 1);
+      nearestDistance = 1;
+    }
+    const force = strength * alpha * (1 - Math.min(nearestDistance / reach, 1));
+    node.vx = (node.vx ?? 0) + (dx / nearestDistance) * force;
+    node.vy = (node.vy ?? 0) + (dy / nearestDistance) * force;
+  }
 }
 
 /**
