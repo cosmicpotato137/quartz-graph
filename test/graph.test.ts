@@ -64,6 +64,7 @@ describe("mergeGraphConfig", () => {
       lensReach: 50,
       lensPull: 0.4,
       lensLinkPull: 0.5,
+      lensLinkPullRadius: 100,
       lensInset: 24,
       lensHideScale: 0.9,
       lensLabelRadius: 160,

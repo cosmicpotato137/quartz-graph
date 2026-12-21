@@ -39,10 +39,15 @@ interface GraphDisplayOptions {
      */
     lensPull: number;
     /**
-     * How far the node nearest the lens centre draws its linked nodes in towards itself, as a
-     * fraction of the way, 0 to 0.9. Display only: the layout itself doesn't change.
+     * How far a node under the lens draws its linked nodes in towards itself, as a fraction of the
+     * way, 0 to 0.9. Display only: the layout itself doesn't change.
      */
     lensLinkPull: number;
+    /**
+     * How close, in pixels from a node's edge, the lens centre must come for the node to start
+     * pulling its links in. The pull eases up from nothing at this distance to full on the node.
+     */
+    lensLinkPullRadius: number;
     /**
      * Gap in pixels between the canvas edge and the box nodes are confined to, so nodes and their
      * labels near the rim aren't cut off.

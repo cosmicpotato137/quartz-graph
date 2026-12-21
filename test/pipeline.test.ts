@@ -23,12 +23,12 @@ import {
   SHAPE_DISC,
   applyHover,
   buildScene,
-  closestNode,
   hitTest,
   labelScale,
   layoutNodeScale,
   projectNodes,
   pullNeighbours,
+  pullWeights,
   type RenderLink,
   type RenderNode,
   type SceneInput,
@@ -435,13 +435,27 @@ describe("lens", () => {
 });
 
 describe("link pull", () => {
-  it("draws the focused node's neighbours in, and nothing else", () => {
+  it("grows smoothly as the lens nears a node, and is gone past the radius", () => {
+    const n = renderNode("n", 0, 0, red); // radius 10 on screen
+    const at = (x: number) => pullWeights([n], x, 0, 100).get(n) ?? 0;
+    expect(at(0)).toBe(1);
+    expect(at(10)).toBe(1); // on its edge
+    expect(at(60)).toBeCloseTo(0.5);
+    expect(at(110)).toBe(0);
+    let previous = 1;
+    for (let x = 10; x <= 110; x += 5) {
+      expect(at(x)).toBeLessThanOrEqual(previous);
+      previous = at(x);
+    }
+    expect(pullWeights([n], 0, 0, 0).size).toBe(0);
+  });
+
+  it("draws pulling nodes' neighbours in, by their weight, and nothing else", () => {
     const f = renderNode("f", 0, 0, red);
     const a = renderNode("a", 100, 0, red);
     const b = renderNode("b", 0, -40, red);
     const far = renderNode("far", 300, 300, red);
     const nodes = [f, a, b, far];
-    expect(closestNode(nodes, 10, 5)).toBe(f);
     const neighbours = new Map([
       [f, [a, b]],
       [a, [f]],
@@ -452,21 +466,70 @@ describe("link pull", () => {
     expect(b.shift).toEqual({ x: 0, y: 20 });
     expect(f.shift).toEqual({ x: 0, y: 0 });
     expect(far.shift).toEqual({ x: 0, y: 0 });
+    pullNeighbours(nodes, neighbours, new Map([[f, 0.5]]), 0.5);
+    expect(a.shift).toEqual({ x: -25, y: 0 });
 
-    // Shifts are display only, and a pinned node isn't moved.
-    projectNodes(
-      nodes,
-      { k: 1, x: 0, y: 0 },
-      { mode: "focus", width: 1000, height: 1000, margin: 0, cx: 0, cy: 0, magnification: 1 },
-    );
+    // Shifts are display only.
+    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0.5);
+    const flat: Lens = {
+      mode: "focus",
+      width: 1000,
+      height: 1000,
+      margin: 0,
+      cx: 0,
+      cy: 0,
+      magnification: 1,
+    };
+    projectNodes(nodes, { k: 1, x: 0, y: 0 }, flat);
     expect(a.screen.x).toBeCloseTo(50);
     expect(a.sim.x).toBe(100);
+
+    // A pinned node isn't moved, and no weights clears every shift.
     a.sim.fx = 100;
-    pullNeighbours(nodes, neighbours, new Map([[f, 0.5]]), 0.5);
+    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0.5);
     expect(a.shift).toEqual({ x: 0, y: 0 });
-    expect(b.shift).toEqual({ x: 0, y: 10 });
-    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0);
+    pullNeighbours(nodes, neighbours, new Map(), 0.5);
     expect(b.shift).toEqual({ x: 0, y: 0 });
+  });
+
+  it("holds a pulling node back by its own weight, so the node under the lens stays put", () => {
+    const f = renderNode("f", 0, 0, red);
+    const g = renderNode("g", 100, 0, red);
+    const neighbours = new Map([
+      [f, [g]],
+      [g, [f]],
+    ]);
+    pullNeighbours(
+      [f, g],
+      neighbours,
+      new Map([
+        [f, 1],
+        [g, 0.4],
+      ]),
+      0.5,
+    );
+    expect(f.shift).toEqual({ x: 0, y: 0 });
+    expect(g.shift!.x).toBeCloseTo(-30); // 0.5 * 1 * (1 - 0.4) of the way
+  });
+
+  it("caps a node pulled from several sides at 0.9 of the way in total", () => {
+    const p = renderNode("p", 0, 0, red);
+    const q = renderNode("q", 0, 0, red);
+    const nb = renderNode("nb", 100, 0, red);
+    const neighbours = new Map([
+      [p, [nb]],
+      [q, [nb]],
+    ]);
+    pullNeighbours(
+      [p, q, nb],
+      neighbours,
+      new Map([
+        [p, 1],
+        [q, 1],
+      ]),
+      0.9,
+    );
+    expect(nb.shift!.x).toBeCloseTo(-90);
   });
 });
 

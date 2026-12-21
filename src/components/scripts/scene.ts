@@ -55,6 +55,9 @@ export const LABEL_STRIDE = 9;
 export const SHAPE_DISC = 0;
 export const SHAPE_DIAMOND = 1;
 
+/** Anything this faint or fainter is left out of the frame. */
+const HIDDEN = 0.001;
+
 /** Membrane smoothing distance at organicBlend 1, in CSS pixels. */
 export const BASE_BLEND_PX = 5;
 
@@ -217,24 +220,40 @@ export function labelScale(scale: number): number {
   return scale <= 1 ? scale : Math.sqrt(scale);
 }
 
-/** The node whose physics position is closest to world point (x, y), or null. */
-export function closestNode(nodes: RenderNode[], x: number, y: number): RenderNode | null {
-  let best: RenderNode | null = null;
-  let bestDist = Infinity;
+/**
+ * How strongly each node near screen point (x, y) pulls its links in: 1 with the point on the
+ * node, easing smoothly down to 0 at `radius` pixels beyond its edge. Reads `screen`, so project
+ * the nodes first. Returns `out`, holding only the nodes that pull.
+ */
+export function pullWeights(
+  nodes: RenderNode[],
+  x: number,
+  y: number,
+  radius: number,
+  out: Map<RenderNode, number> = new Map(),
+): Map<RenderNode, number> {
+  out.clear();
+  if (!(radius > 0)) return out;
   for (const n of nodes) {
-    const d = Math.hypot((n.sim.x ?? 0) - x, (n.sim.y ?? 0) - y);
-    if (d < bestDist) {
-      best = n;
-      bestDist = d;
-    }
+    if (n.screen.visibility <= HIDDEN) continue;
+    const gap = Math.hypot(n.screen.x - x, n.screen.y - y) - n.sim.radius * n.screen.scale;
+    const t = Math.max(0, gap) / radius;
+    if (t >= 1) continue;
+    out.set(n, 1 - t * t * (3 - 2 * t));
   }
-  return best;
+  return out;
 }
 
+// However many pulling nodes a neighbour has, it moves at most this fraction of the way.
+const MAX_PULL = 0.9;
+
 /**
- * Draws each focused node's neighbours in towards it, for display only: a neighbour moves
- * `amount` times the focused node's weight of the way there. Weights let a new focus fade in
- * while the old one fades out. Pinned nodes stay put. Overwrites `shift` on every node.
+ * Draws pulling nodes' neighbours in towards them, for display only: a neighbour moves `amount`
+ * times the pulling node's weight of the way there, and a neighbour of several pulling nodes moves
+ * towards all of them, at most `MAX_PULL` of the way in total. A neighbour that pulls too is held
+ * back by its own weight, so the node under the lens stays put while the ones around it gather.
+ * Pinned nodes stay put. Overwrites `shift` on every node; with no weights or `amount` 0 that
+ * clears it.
  */
 export function pullNeighbours(
   nodes: RenderNode[],
@@ -250,13 +269,24 @@ export function pullNeighbours(
       n.shift = { x: 0, y: 0 };
     }
   }
-  if (!(amount > 0)) return;
+  if (!(amount > 0) || weights.size === 0) return;
+  const totals = new Map<RenderNode, number>();
   for (const [focus, weight] of weights) {
-    const t = Math.min(1, amount * weight);
+    const t = amount * weight;
+    if (!(t > 0)) continue;
     for (const nb of neighbours.get(focus) ?? []) {
       if (nb === focus || nb.sim.fx != null || !nb.shift) continue;
-      nb.shift.x += t * ((focus.sim.x ?? 0) - (nb.sim.x ?? 0));
-      nb.shift.y += t * ((focus.sim.y ?? 0) - (nb.sim.y ?? 0));
+      const tn = t * (1 - (weights.get(nb) ?? 0));
+      if (!(tn > 0)) continue;
+      nb.shift.x += tn * ((focus.sim.x ?? 0) - (nb.sim.x ?? 0));
+      nb.shift.y += tn * ((focus.sim.y ?? 0) - (nb.sim.y ?? 0));
+      totals.set(nb, (totals.get(nb) ?? 0) + tn);
+    }
+  }
+  for (const [nb, total] of totals) {
+    if (total > MAX_PULL && nb.shift) {
+      nb.shift.x *= MAX_PULL / total;
+      nb.shift.y *= MAX_PULL / total;
     }
   }
 }
@@ -306,8 +336,6 @@ function put3(d: Float32Array, o: number, c: RGB) {
   d[o + 1] = c[1];
   d[o + 2] = c[2];
 }
-
-const HIDDEN = 0.001;
 
 export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
   const { nodes, links, hoveredId, options: opts, palette } = input;

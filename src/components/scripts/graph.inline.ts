@@ -23,13 +23,13 @@ import {
   SHAPE_DISC,
   applyHover,
   buildScene,
-  closestNode,
   createScene,
   hitTest,
   labelScale,
   layoutNodeScale,
   projectNodes,
   pullNeighbours,
+  pullWeights,
 } from "./scene";
 
 // The graph runs in two stages each frame. Compute: the graph model (layout.ts), a d3-force physics
@@ -299,6 +299,10 @@ import {
         0,
         0.9,
       );
+      var linkPullRadius = Math.max(
+        0,
+        numberOr(display.lensLinkPullRadius, defaultDisplayOptions.lensLinkPullRadius),
+      );
       var lensInset = clamp(
         numberOr(display.lensInset, defaultDisplayOptions.lensInset),
         0,
@@ -392,10 +396,9 @@ import {
       var magTarget = lensMag;
       var strength = lensMode === "focus" ? 0 : 1;
       var strengthTarget = strength;
-      // The node nearest the lens centre draws its neighbours in. Weights fade a new focus in and
-      // the previous one out.
+      // Nodes near the lens centre draw their neighbours in, more the closer the lens is to them.
       var neighbours = new Map();
-      var focusWeights = new Map();
+      var pullWeightMap = new Map();
       renderLinks.forEach(function (link) {
         if (link.source === link.target) return;
         if (!neighbours.has(link.source)) neighbours.set(link.source, []);
@@ -535,27 +538,8 @@ import {
           if (Math.hypot(velocity[0], velocity[1]) < 0.01) velocity = [0, 0];
           moved = true;
         }
-        if (stepFocus(e)) moved = true;
         firstFrame = false;
         return moved;
-      }
-
-      /** Fades the link pull onto the node nearest the lens centre; true if it changed. */
-      function stepFocus(e) {
-        var changed = false;
-        var focus =
-          linkPull > 0 && strength > 0
-            ? closestNode(renderNodes, (lens.cx - fit.x) / fit.k, (lens.cy - fit.y) / fit.k)
-            : null;
-        if (focus && !focusWeights.has(focus)) focusWeights.set(focus, 0);
-        focusWeights.forEach(function (w, n) {
-          var next = w + ((n === focus ? 1 : 0) - w) * e;
-          if (n === focus && next > 0.999) next = 1;
-          if (next !== w) changed = true;
-          if (n !== focus && next < 1e-3) focusWeights.delete(n);
-          else focusWeights.set(n, next);
-        });
-        return changed;
       }
 
       /** Scroll lens: moves the graph by a screen-space delta, one to one at the centre. */
@@ -780,7 +764,14 @@ import {
 
         if (dirty) {
           dirty = false;
-          pullNeighbours(renderNodes, neighbours, focusWeights, linkPull * strength);
+          // Where nodes would be without the link pull decides how hard each one pulls.
+          pullWeightMap.clear();
+          pullNeighbours(renderNodes, neighbours, pullWeightMap, 0);
+          if (linkPull > 0 && strength > 0) {
+            projectNodes(renderNodes, fit, lens, lensEffect);
+            pullWeights(renderNodes, lens.cx, lens.cy, linkPullRadius, pullWeightMap);
+            pullNeighbours(renderNodes, neighbours, pullWeightMap, linkPull * strength);
+          }
           projectNodes(renderNodes, fit, lens, lensEffect);
           sceneInput.hoveredId = hoveredNodeId;
           buildScene(sceneInput, scene);
