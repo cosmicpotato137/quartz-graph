@@ -1,0 +1,294 @@
+import { describe, expect, it } from "vitest";
+import { mixRgb, parseRgb, type RGB } from "../src/components/scripts/color";
+import { packShelves } from "../src/components/scripts/labels";
+import { buildGraphModel, type ContentDetails } from "../src/components/scripts/layout";
+import { nodeScale } from "../src/components/scripts/obsidian";
+import {
+  ARROW_STRIDE,
+  FIELD_STRIDE,
+  InstanceBuffer,
+  LABEL_STRIDE,
+  LINE_STRIDE,
+  NODE_STRIDE,
+  SHAPE_DISC,
+  applyHover,
+  buildScene,
+  hitTest,
+  type RenderLink,
+  type RenderNode,
+  type SceneInput,
+  type SceneOptions,
+} from "../src/components/scripts/scene";
+
+const black: RGB = [0, 0, 0];
+const white: RGB = [1, 1, 1];
+const red: RGB = [1, 0, 0];
+const blue: RGB = [0, 0, 1];
+const palette = {
+  gray: [0.4, 0.4, 0.4] as RGB,
+  lightgray: [0.8, 0.8, 0.8] as RGB,
+  light: white,
+  dark: black,
+};
+
+function content(entries: Record<string, ContentDetails>) {
+  return new Map(Object.entries(entries));
+}
+
+describe("colours", () => {
+  it("parses computed CSS colours", () => {
+    expect(parseRgb("rgb(255, 0, 51)")).toEqual([1, 0, 0.2]);
+    expect(parseRgb("rgba(0, 255, 0, 0.5)")).toEqual([0, 1, 0]);
+    expect(parseRgb("rgb(255 255 255)")).toEqual([1, 1, 1]);
+    expect(parseRgb("#f00")).toEqual([1, 0, 0]);
+    expect(parseRgb("#336699")).toEqual([0.2, 0.4, 0.6]);
+    expect(parseRgb("not a colour", blue)).toEqual(blue);
+  });
+
+  it("mixes colours linearly", () => {
+    expect(mixRgb(black, [1, 0.5, 1], 0.5)).toEqual([0.5, 0.25, 0.5]);
+  });
+});
+
+describe("buildGraphModel", () => {
+  const data = content({
+    a: { title: "A", links: ["b", "c", "missing"], tags: ["t"] },
+    b: { title: "B", links: ["a"] },
+    c: { title: "C", links: ["d"] },
+    d: { title: "D" },
+  });
+
+  it("keeps the whole graph at depth -1, with tags and external links", () => {
+    const model = buildGraphModel({
+      data,
+      externalLinks: { d: [{ url: "https://example.com", text: "Example" }] },
+      slug: "a",
+      depth: -1,
+      showTags: true,
+      removeTags: [],
+      nodeSize: 1,
+    });
+    const ids = model.nodes.map((n) => n.id).sort();
+    expect(ids).toEqual(["a", "b", "c", "d", "https://example.com", "tags/t"]);
+    const tag = model.nodes.find((n) => n.id === "tags/t")!;
+    expect(tag.tag).toBe(true);
+    expect(tag.text).toBe("#t");
+    const ext = model.nodes.find((n) => n.external)!;
+    expect(ext.text).toBe("Example");
+    // a -> b, b -> a, a -> c, a -> tag, c -> d, d -> external
+    expect(model.links).toHaveLength(6);
+    expect(model.linkKeys.has("b\na")).toBe(true);
+  });
+
+  it("limits nodes to the link depth around the current page", () => {
+    const model = buildGraphModel({
+      data,
+      externalLinks: {},
+      slug: "b",
+      depth: 1,
+      showTags: false,
+      removeTags: [],
+      nodeSize: 1,
+    });
+    expect(model.nodes.map((n) => n.id).sort()).toEqual(["a", "b"]);
+    expect(model.links).toHaveLength(2);
+  });
+
+  it("sizes nodes by every link they have, including ones out of view", () => {
+    const model = buildGraphModel({
+      data,
+      externalLinks: {},
+      slug: "b",
+      depth: 1,
+      showTags: true,
+      removeTags: [],
+      nodeSize: 1,
+    });
+    const a = model.nodes.find((n) => n.id === "a")!;
+    const b = model.nodes.find((n) => n.id === "b")!;
+    expect(a.radius).toBeGreaterThan(b.radius);
+  });
+});
+
+function renderNode(id: string, x: number, y: number, color: RGB, radius = 10): RenderNode {
+  return {
+    sim: { id, x, y, radius },
+    shape: SHAPE_DISC,
+    fill: color,
+    stroke: color,
+    strokeFactor: 0,
+    color,
+    label: { u0: 0, v0: 0, u1: 0.5, v1: 0.1, w: 40, h: 12 },
+    active: false,
+  };
+}
+
+function setup(options: Partial<SceneOptions> = {}): SceneInput {
+  const a = renderNode("a", 0, 0, red);
+  const b = renderNode("b", 100, 0, blue, 20);
+  const c = renderNode("c", 0, 100, red);
+  const links: RenderLink[] = [
+    { source: a, target: b, drawLine: true, active: false },
+    { source: b, target: a, drawLine: false, active: false },
+    { source: b, target: c, drawLine: true, active: false },
+  ];
+  return {
+    nodes: [a, b, c],
+    links,
+    hoveredId: null,
+    view: { k: 1, x: 0, y: 0 },
+    options: {
+      organic: true,
+      organicBlend: 1,
+      organicGlow: 0.25,
+      linkThickness: 1,
+      arrows: false,
+      textFadeThreshold: 0,
+      focusOnHover: true,
+      ...options,
+    },
+    palette,
+  };
+}
+
+describe("buildScene", () => {
+  it("puts nodes and drawn links into the membrane field when organic", () => {
+    const scene = buildScene(setup());
+    expect(scene.membrane).not.toBeNull();
+    expect(scene.field.count).toBe(3 + 2);
+    expect(scene.lines.count).toBe(0);
+    expect(scene.nodes.count).toBe(3);
+    expect(scene.labels.count).toBe(3);
+
+    const f = scene.field.data;
+    // First edge record starts after the three nodes: a -> b, coloured by its end nodes.
+    const o = 3 * FIELD_STRIDE;
+    expect(f[o]).toBe(1);
+    expect(Array.from(f.subarray(o + 1, o + 5))).toEqual([0, 0, 100, 0]);
+    expect(Array.from(f.subarray(o + 7, o + 10))).toEqual(red);
+    expect(Array.from(f.subarray(o + 10, o + 13))).toEqual(blue);
+    expect(Array.from(f.subarray(o + 13, o + 16))).toEqual(palette.lightgray.map(Math.fround));
+  });
+
+  it("draws plain lines, highlighted ones last, when not organic", () => {
+    const input = setup({ organic: false });
+    applyHover(input.nodes, input.links, "c");
+    input.hoveredId = "c";
+    const scene = buildScene(input);
+    expect(scene.membrane).toBeNull();
+    expect(scene.field.count).toBe(0);
+    expect(scene.lines.count).toBe(2);
+    const l = scene.lines.data;
+    // a -> b is dimmed and first; b -> c is highlighted and last.
+    expect(l[7]).toBeCloseTo(0.2);
+    expect(Array.from(l.subarray(LINE_STRIDE, LINE_STRIDE + 4))).toEqual([100, 0, 0, 100]);
+    expect(l[LINE_STRIDE + 7]).toBe(1);
+    expect(scene.lineHalfWidth).toBe(0.5);
+  });
+
+  it("adds an arrow per link, tipped on the target's edge", () => {
+    const scene = buildScene(setup({ arrows: true }));
+    expect(scene.arrows.count).toBe(3);
+    const d = scene.arrows.data;
+    // a -> b: tip is b's radius (plus a pixel) short of b's centre, pointing along +x.
+    expect(d[0]).toBeCloseTo(100 - 20 - 1);
+    expect(d[1]).toBeCloseTo(0);
+    expect(d[2]).toBeCloseTo(1);
+    expect(d[3]).toBeCloseTo(0);
+    expect(scene.arrows.count * ARROW_STRIDE).toBeLessThanOrEqual(d.length);
+  });
+
+  it("dims nodes away from the hovered one and draws its label last at full opacity", () => {
+    const input = setup();
+    applyHover(input.nodes, input.links, "a");
+    input.hoveredId = "a";
+    const scene = buildScene(input);
+    const n = scene.nodes.data;
+    // a and its neighbour b stay opaque; c is dimmed.
+    expect(
+      [n[11], n[NODE_STRIDE + 11], n[2 * NODE_STRIDE + 11]].map((v) => +v!.toFixed(2)),
+    ).toEqual([1, 1, 0.2]);
+    const lastLabel = (scene.labels.count - 1) * LABEL_STRIDE;
+    expect(scene.labels.data[lastLabel + 8]).toBe(1);
+    // Centred under a.
+    expect(scene.labels.data[lastLabel]).toBeCloseTo(-20);
+  });
+
+  it("scales nodes and fades labels with the zoom", () => {
+    const input = setup();
+    input.view = { k: 0.25, x: 0, y: 0 };
+    const scene = buildScene(input);
+    expect(scene.nodes.data[2]).toBeCloseTo(10 * nodeScale(0.25));
+    // Below the text fade threshold, unhovered labels disappear.
+    expect(scene.labels.count).toBe(0);
+  });
+
+  it("reuses the scene's buffers between frames", () => {
+    const input = setup();
+    const scene = buildScene(input);
+    const field = scene.field;
+    buildScene(input, scene);
+    expect(scene.field).toBe(field);
+    expect(scene.field.count).toBe(5);
+  });
+});
+
+describe("hover and hit testing", () => {
+  it("marks the hovered node, its links and its neighbours active", () => {
+    const { nodes, links } = setup();
+    applyHover(nodes, links, "b");
+    expect(nodes.map((n) => n.active)).toEqual([true, true, true]);
+    applyHover(nodes, links, "c");
+    expect(nodes.map((n) => n.active)).toEqual([false, true, true]);
+    expect(links.map((l) => l.active)).toEqual([false, false, true]);
+    applyHover(nodes, links, null);
+    expect(nodes.some((n) => n.active)).toBe(false);
+  });
+
+  it("finds the closest node under a point, with a few pixels of slack", () => {
+    const nodes = [
+      { id: "a", x: 0, y: 0, radius: 10 },
+      { id: "b", x: 15, y: 0, radius: 10 },
+    ];
+    expect(hitTest(nodes, 2, 0, 1)?.id).toBe("a");
+    expect(hitTest(nodes, 12, 0, 1)?.id).toBe("b");
+    expect(hitTest(nodes, 0, 13, 1)?.id).toBe("a");
+    expect(hitTest(nodes, 0, 15, 1)).toBeNull();
+  });
+});
+
+describe("InstanceBuffer", () => {
+  it("grows and keeps existing records", () => {
+    const buf = new InstanceBuffer(2, 1);
+    for (let i = 0; i < 10; i++) {
+      const o = buf.alloc();
+      buf.data[o] = i;
+      buf.data[o + 1] = -i;
+    }
+    expect(buf.count).toBe(10);
+    expect(Array.from(buf.view())).toEqual(Array.from({ length: 10 }, (_, i) => [i, -i]).flat());
+    buf.reset();
+    expect(buf.view().length).toBe(0);
+  });
+});
+
+describe("packShelves", () => {
+  it("packs boxes into rows without overlap or overflow", () => {
+    const widths = [50, 30, 80, 20, 60, 70];
+    const heights = [10, 12, 10, 8, 12, 10];
+    const p = packShelves(widths, heights, 100);
+    expect(p.width).toBeLessThanOrEqual(100);
+    for (let i = 0; i < widths.length; i++) {
+      expect(p.x[i]! + widths[i]!).toBeLessThanOrEqual(100);
+      expect(p.y[i]! + heights[i]!).toBeLessThanOrEqual(p.height);
+      for (let j = i + 1; j < widths.length; j++) {
+        const overlap =
+          p.x[i]! < p.x[j]! + widths[j]! &&
+          p.x[j]! < p.x[i]! + widths[i]! &&
+          p.y[i]! < p.y[j]! + heights[j]! &&
+          p.y[j]! < p.y[i]! + heights[i]!;
+        expect(overlap).toBe(false);
+      }
+    }
+  });
+});

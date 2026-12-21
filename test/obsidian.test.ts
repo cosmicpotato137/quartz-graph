@@ -30,10 +30,14 @@ describe("Obsidian force mapping", () => {
 
 describe("Obsidian display mapping", () => {
   it("sizes nodes by link count between 8 and 30", () => {
-    expect(nodeRadius(0, 1)).toBe(8);
-    expect(nodeRadius(15, 1)).toBe(12);
-    expect(nodeRadius(1000, 1)).toBe(30);
-    expect(nodeRadius(15, 2)).toBe(24);
+    expect(nodeRadius(0, 1)).toBe(6);
+    expect(nodeRadius(1, 1)).toBe(9);
+    expect(nodeRadius(4, 1)).toBe(12);
+    expect(nodeRadius(16, 1)).toBe(18);
+    expect(nodeRadius(1000, 1)).toBe(40);
+    expect(nodeRadius(16, 2)).toBe(36);
+    // Every extra link makes a node bigger until the cap.
+    for (let w = 0; w < 100; w++) expect(nodeRadius(w + 1, 1)).toBeGreaterThan(nodeRadius(w, 1));
   });
 
   it("fades labels in over the octave of zoom below the threshold", () => {

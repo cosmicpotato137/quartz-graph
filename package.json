@@ -17,7 +17,7 @@
     "visualization",
     "network",
     "d3",
-    "pixi"
+    "webgl"
   ],
   "files": [
     "dist",
@@ -111,7 +111,10 @@
           "arrows": false,
           "textFadeThreshold": 0,
           "nodeSize": 1,
-          "linkThickness": 1
+          "linkThickness": 1,
+          "organic": true,
+          "organicBlend": 1,
+          "organicGlow": 0.25
         },
         "forces": {
           "centreForce": 0.52,
@@ -134,7 +137,10 @@
           "arrows": false,
           "textFadeThreshold": 0,
           "nodeSize": 1,
-          "linkThickness": 1
+          "linkThickness": 1,
+          "organic": true,
+          "organicBlend": 1,
+          "organicGlow": 0.25
         },
         "forces": {
           "centreForce": 0.52,

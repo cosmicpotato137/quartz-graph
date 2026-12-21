@@ -9,6 +9,15 @@ interface GraphDisplayOptions {
     nodeSize: number;
     /** Link thickness multiplier. Obsidian's slider runs from 0.1 to 5. */
     linkThickness: number;
+    /**
+     * Draw nodes and links as one smooth signed-distance-field membrane, so links melt into the nodes
+     * they join. Needs WebGL2; browsers without it get plain lines.
+     */
+    organic: boolean;
+    /** How far apart shapes start melting together, as a multiple of the default. 0.2 to 4. */
+    organicBlend: number;
+    /** Opacity of the soft halo around the membrane, 0 to 1. */
+    organicGlow: number;
 }
 interface GraphForceOptions {
     /** Pulls every node towards the centre. Obsidian's slider runs from 0 to 1. */

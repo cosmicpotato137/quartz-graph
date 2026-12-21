@@ -10,6 +10,15 @@ export interface GraphDisplayOptions {
   nodeSize: number;
   /** Link thickness multiplier. Obsidian's slider runs from 0.1 to 5. */
   linkThickness: number;
+  /**
+   * Draw nodes and links as one smooth signed-distance-field membrane, so links melt into the nodes
+   * they join. Needs WebGL2; browsers without it get plain lines.
+   */
+  organic: boolean;
+  /** How far apart shapes start melting together, as a multiple of the default. 0.2 to 4. */
+  organicBlend: number;
+  /** Opacity of the soft halo around the membrane, 0 to 1. */
+  organicGlow: number;
 }
 
 export interface GraphForceOptions {
@@ -28,6 +37,9 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   textFadeThreshold: 0,
   nodeSize: 1,
   linkThickness: 1,
+  organic: true,
+  organicBlend: 1,
+  organicGlow: 0.25,
 };
 
 export const defaultForceOptions: GraphForceOptions = {
@@ -55,9 +67,12 @@ export function repelStrength(repelForce: number): number {
   return -Math.max(1, Math.pow(Math.max(0, repelForce), 3));
 }
 
-/** World-space radius of a node with `weight` links. */
+/**
+ * World-space radius of a node with `weight` links. Unlike Obsidian, which keeps every node with
+ * fewer than seven links the same size, this grows from the very first link, then levels off.
+ */
 export function nodeRadius(weight: number, nodeSize: number): number {
-  return nodeSize * Math.max(8, Math.min(3 * Math.sqrt(weight + 1), 30));
+  return nodeSize * Math.min(6 + 3 * Math.sqrt(Math.max(0, weight)), 40);
 }
 
 /** Nodes and labels are scaled by this so they grow and shrink more slowly than the zoom. */
