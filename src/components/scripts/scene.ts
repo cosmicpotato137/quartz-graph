@@ -1,8 +1,11 @@
-// Stage 1b: each frame, turn node positions and the view into flat instance buffers, one per
-// render pass. Everything here is plain data, so the WebGL renderer only uploads and draws.
+// Stage 1c: each frame, turn the lens-projected nodes into flat instance buffers, one per render
+// pass. Everything here is plain data in screen pixels, so the WebGL renderer only uploads and
+// draws. Effect sizes (membrane smoothing, glow, link width, arrows) are fixed in pixels, so they
+// look the same wherever the lens makes nodes bigger or smaller.
 
 import { mixRgb, type RGB } from "./color";
-import { nodeScale, textAlpha } from "./obsidian";
+import { project, visibility, type Lens } from "./lens";
+import { textAlpha } from "./obsidian";
 
 /** A growable Float32Array of fixed-size instance records. */
 export class InstanceBuffer {
@@ -37,9 +40,9 @@ export class InstanceBuffer {
   }
 }
 
-// Record layouts, which the renderer's vertex attributes mirror.
-/** type, p0 (2), p1 (2), radii (2), colour at p0 (3), colour at p1 (3), link tone (3). */
-export const FIELD_STRIDE = 16;
+// Record layouts, which the renderer's vertex attributes mirror. All positions are CSS pixels.
+/** type, p0 (2), p1 (2), radii (2), colour at p0 (3), colour at p1 (3), link tone (3), visibility at p0 and p1 (2). */
+export const FIELD_STRIDE = 18;
 /** p0 (2), p1 (2), rgba (4). */
 export const LINE_STRIDE = 8;
 /** tip (2), unit direction (2), size, rgba (4). */
@@ -52,7 +55,10 @@ export const LABEL_STRIDE = 9;
 export const SHAPE_DISC = 0;
 export const SHAPE_DIAMOND = 1;
 
-/** Where a label sits in the text atlas, and its size in world units at label scale 1. */
+/** Membrane smoothing distance at organicBlend 1, in CSS pixels. */
+export const BASE_BLEND_PX = 5;
+
+/** Where a label sits in the text atlas, and its size in CSS pixels at scale 1. */
 export interface LabelRect {
   u0: number;
   v0: number;
@@ -62,6 +68,7 @@ export interface LabelRect {
   h: number;
 }
 
+/** A laid-out node: world position from the physics, and its radius at scale 1. */
 export interface PositionedNode {
   id: string;
   x?: number;
@@ -69,8 +76,19 @@ export interface PositionedNode {
   radius: number;
 }
 
+/** Where the lens put a node this frame. */
+export interface ScreenPosition {
+  x: number;
+  y: number;
+  /** Lens scale at the node: its radius and label are multiplied by this. */
+  scale: number;
+  /** 1 when fully shown, falling to 0 as the node shrinks away near the rim. */
+  visibility: number;
+}
+
 export interface RenderNode {
   sim: PositionedNode;
+  screen: ScreenPosition;
   shape: number;
   fill: RGB;
   stroke: RGB;
@@ -109,17 +127,18 @@ export interface ScenePalette {
   dark: RGB;
 }
 
-export interface View {
-  /** d3-zoom transform: screen = world * k + (x, y), in CSS pixels. */
+/** Maps world coordinates into the layout space the lens works in: u = world * k + (x, y). */
+export interface Fit {
   k: number;
   x: number;
   y: number;
 }
 
 export interface Scene {
-  view: View;
+  /** Screen transform the renderer applies; identity, since the scene is already in pixels. */
+  view: { k: number; x: number; y: number };
   membrane: { blend: number; edgeWidth: number; glow: number } | null;
-  /** Half the width of plain lines, in world units. */
+  /** Half the width of plain lines, in CSS pixels. */
   lineHalfWidth: number;
   labelColor: RGB;
   field: InstanceBuffer;
@@ -143,13 +162,25 @@ export function createScene(): Scene {
   };
 }
 
-export interface SceneInput {
-  nodes: RenderNode[];
-  links: RenderLink[];
-  hoveredId: string | null;
-  view: View;
-  options: SceneOptions;
-  palette: ScenePalette;
+/** Runs every node through the fit and the lens, filling in its `screen` position. */
+/**
+ * How big nodes are drawn for a layout scaled by `k` to fit the canvas. Like Obsidian, nodes shrink
+ * more slowly than the layout, so a big graph squeezed into a small canvas stays readable without
+ * its nodes piling on top of one another.
+ */
+export function layoutNodeScale(k: number): number {
+  return Math.sqrt(Math.min(k, 2));
+}
+
+/** Runs every node through the fit and the lens, filling in its `screen` position. */
+export function projectNodes(nodes: RenderNode[], fit: Fit, lens: Lens) {
+  const base = layoutNodeScale(fit.k);
+  for (const n of nodes) {
+    const s = n.screen;
+    project(lens, (n.sim.x ?? 0) * fit.k + fit.x, (n.sim.y ?? 0) * fit.k + fit.y, s);
+    s.scale *= base;
+    s.visibility = visibility(n.sim.radius * s.scale);
+  }
 }
 
 /** Marks the hovered node, its links and its neighbours as active. */
@@ -167,24 +198,27 @@ export function applyHover(nodes: RenderNode[], links: RenderLink[], hoveredId: 
   for (const node of nodes) node.active = neighbours.has(node.sim.id);
 }
 
-/** The node under world point (wx, wy) at zoom `k`, or null. Nodes get a few pixels of slack. */
-export function hitTest<T extends PositionedNode>(
-  nodes: T[],
-  wx: number,
-  wy: number,
-  k: number,
-): T | null {
-  const scaleK = nodeScale(k);
-  let closest: T | null = null;
+/** The visible node under screen point (sx, sy), or null. Nodes get a few pixels of slack. */
+export function hitTest(nodes: RenderNode[], sx: number, sy: number): RenderNode | null {
+  let closest: RenderNode | null = null;
   let closestDist = Infinity;
   for (const n of nodes) {
-    const dist = Math.hypot(wx - (n.x ?? 0), wy - (n.y ?? 0));
-    if (dist < n.radius * scaleK + 4 / k && dist < closestDist) {
+    if (n.screen.visibility < 0.5) continue;
+    const dist = Math.hypot(sx - n.screen.x, sy - n.screen.y);
+    if (dist < n.sim.radius * n.screen.scale + 4 && dist < closestDist) {
       closest = n;
       closestDist = dist;
     }
   }
   return closest;
+}
+
+export interface SceneInput {
+  nodes: RenderNode[];
+  links: RenderLink[];
+  hoveredId: string | null;
+  options: SceneOptions;
+  palette: ScenePalette;
 }
 
 function put3(d: Float32Array, o: number, c: RGB) {
@@ -193,15 +227,13 @@ function put3(d: Float32Array, o: number, c: RGB) {
   d[o + 2] = c[2];
 }
 
-export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
-  const { nodes, links, hoveredId, view, options: opts, palette } = input;
-  const k = view.k;
-  const scaleK = nodeScale(k);
-  const hovering = hoveredId !== null;
+const HIDDEN = 0.001;
 
-  scene.view.k = k;
-  scene.view.x = view.x;
-  scene.view.y = view.y;
+export function buildScene(input: SceneInput, scene: Scene = createScene()): Scene {
+  const { nodes, links, hoveredId, options: opts, palette } = input;
+  const hovering = hoveredId !== null;
+  const radiusOf = (n: RenderNode) => n.sim.radius * n.screen.scale;
+
   scene.labelColor = palette.dark;
   scene.field.reset();
   scene.lines.reset();
@@ -216,56 +248,59 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
     const shade = (n: RenderNode) =>
       nodeDimmed(n) ? mixRgb(n.color, palette.light, 0.8) : n.color;
     scene.membrane = {
-      // Scaled like the nodes, so the blobs keep their shape relative to them at any zoom.
-      blend: 5 * opts.organicBlend * scaleK,
-      // Half the plain line width, so links look as thick on screen as they would as lines.
-      edgeWidth: Math.max(opts.linkThickness, 0.5) / (2 * k),
+      blend: BASE_BLEND_PX * opts.organicBlend,
+      edgeWidth: Math.max(opts.linkThickness, 0.5) / 2,
       glow: opts.organicGlow,
     };
     scene.lineHalfWidth = 0;
 
     for (const n of nodes) {
+      const v = n.screen.visibility;
+      if (v <= HIDDEN) continue;
       const o = scene.field.alloc();
       const d = scene.field.data;
-      const x = n.sim.x ?? 0;
-      const y = n.sim.y ?? 0;
-      const r = n.sim.radius * scaleK;
+      const r = radiusOf(n);
       const c = shade(n);
       d[o] = 0;
-      d[o + 1] = x;
-      d[o + 2] = y;
-      d[o + 3] = x;
-      d[o + 4] = y;
+      d[o + 1] = n.screen.x;
+      d[o + 2] = n.screen.y;
+      d[o + 3] = n.screen.x;
+      d[o + 4] = n.screen.y;
       d[o + 5] = r;
       d[o + 6] = r;
       put3(d, o + 7, c);
       put3(d, o + 10, c);
       put3(d, o + 13, c);
+      d[o + 16] = v;
+      d[o + 17] = v;
     }
     for (const link of links) {
       if (!link.drawLine) continue;
       const s = link.source;
       const t = link.target;
+      if (s.screen.visibility <= HIDDEN && t.screen.visibility <= HIDDEN) continue;
       let tone = link.active ? palette.gray : palette.lightgray;
       if (hovering && !link.active) tone = mixRgb(tone, palette.light, 0.8);
       const o = scene.field.alloc();
       const d = scene.field.data;
       d[o] = 1;
-      d[o + 1] = s.sim.x ?? 0;
-      d[o + 2] = s.sim.y ?? 0;
-      d[o + 3] = t.sim.x ?? 0;
-      d[o + 4] = t.sim.y ?? 0;
+      d[o + 1] = s.screen.x;
+      d[o + 2] = s.screen.y;
+      d[o + 3] = t.screen.x;
+      d[o + 4] = t.screen.y;
       // Where a link flares into its nodes.
-      d[o + 5] = s.sim.radius * scaleK * 0.55;
-      d[o + 6] = t.sim.radius * scaleK * 0.55;
+      d[o + 5] = radiusOf(s) * 0.55;
+      d[o + 6] = radiusOf(t) * 0.55;
       put3(d, o + 7, shade(s));
       put3(d, o + 10, shade(t));
       put3(d, o + 13, tone);
+      // A link fades out along its length towards a node that is shrinking away.
+      d[o + 16] = s.screen.visibility;
+      d[o + 17] = t.screen.visibility;
     }
   } else {
     scene.membrane = null;
-    // Dividing by the zoom keeps lines the same width on screen at any zoom level.
-    scene.lineHalfWidth = opts.linkThickness / (2 * k);
+    scene.lineHalfWidth = opts.linkThickness / 2;
     if (opts.linkThickness > 0) {
       // Two passes so highlighted links are drawn on top.
       for (let pass = 0; pass < 2; pass++) {
@@ -274,81 +309,91 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
         const alpha = hovering && !highlighted ? 0.2 : 1;
         for (const link of links) {
           if (link.active !== highlighted || !link.drawLine) continue;
+          const v = Math.min(link.source.screen.visibility, link.target.screen.visibility);
+          if (v <= HIDDEN) continue;
           const o = scene.lines.alloc();
           const d = scene.lines.data;
-          d[o] = link.source.sim.x ?? 0;
-          d[o + 1] = link.source.sim.y ?? 0;
-          d[o + 2] = link.target.sim.x ?? 0;
-          d[o + 3] = link.target.sim.y ?? 0;
+          d[o] = link.source.screen.x;
+          d[o + 1] = link.source.screen.y;
+          d[o + 2] = link.target.screen.x;
+          d[o + 3] = link.target.screen.y;
           put3(d, o + 4, color);
-          d[o + 7] = alpha;
+          d[o + 7] = alpha * v;
         }
       }
     }
   }
 
   if (opts.arrows) {
-    const lineWidth = opts.linkThickness / k;
-    const size = (2 * Math.sqrt(opts.linkThickness)) / k;
+    const size = 2 * Math.sqrt(opts.linkThickness);
     for (let pass = 0; pass < 2; pass++) {
       const highlighted = pass === 1;
       const alpha = hovering && !highlighted ? 0.2 : 1;
       for (const link of links) {
         if (link.active !== highlighted) continue;
-        const s = link.source.sim;
-        const t = link.target.sim;
-        const dx = (t.x ?? 0) - (s.x ?? 0);
-        const dy = (t.y ?? 0) - (s.y ?? 0);
+        const s = link.source.screen;
+        const t = link.target.screen;
+        const v = Math.min(s.visibility, t.visibility);
+        if (v <= HIDDEN) continue;
+        const dx = t.x - s.x;
+        const dy = t.y - s.y;
         const dist = Math.hypot(dx, dy);
-        if (!(dist > lineWidth)) continue;
+        const tipOffset = radiusOf(link.target) + 1;
+        if (!(dist > tipOffset + 4 * size)) continue;
         // Obsidian's arrowhead, with its tip on the target's edge.
         const ux = dx / dist;
         const uy = dy / dist;
-        const tipOffset = t.radius * scaleK + 1 / k;
         const o = scene.arrows.alloc();
         const d = scene.arrows.data;
-        d[o] = (t.x ?? 0) - ux * tipOffset;
-        d[o + 1] = (t.y ?? 0) - uy * tipOffset;
+        d[o] = t.x - ux * tipOffset;
+        d[o + 1] = t.y - uy * tipOffset;
         d[o + 2] = ux;
         d[o + 3] = uy;
         d[o + 4] = size;
         put3(d, o + 5, palette.gray);
-        d[o + 8] = alpha;
+        d[o + 8] = alpha * v;
       }
     }
   }
 
   for (const n of nodes) {
-    const r = n.sim.radius * scaleK;
+    const v = n.screen.visibility;
+    if (v <= HIDDEN) continue;
+    const r = radiusOf(n);
     const o = scene.nodes.alloc();
     const d = scene.nodes.data;
-    d[o] = n.sim.x ?? 0;
-    d[o + 1] = n.sim.y ?? 0;
+    d[o] = n.screen.x;
+    d[o + 1] = n.screen.y;
     d[o + 2] = r;
     d[o + 3] = n.shape;
     put3(d, o + 4, n.fill);
     put3(d, o + 7, n.stroke);
     d[o + 10] = r * n.strokeFactor;
-    d[o + 11] = nodeDimmed(n) ? 0.2 : 1;
+    d[o + 11] = (nodeDimmed(n) ? 0.2 : 1) * v;
   }
 
-  const labelAlpha = textAlpha(k, opts.textFadeThreshold);
   let hoveredNode: RenderNode | null = null;
   for (const n of nodes) {
     if (n.sim.id === hoveredId) {
       hoveredNode = n;
       continue;
     }
-    const alpha = labelAlpha * (nodeDimmed(n) ? 0.2 : 1);
-    if (alpha > 0.001) pushLabel(scene, n, scaleK, scaleK, alpha);
+    // Labels fade in as the lens makes their node bigger.
+    const alpha =
+      textAlpha(n.screen.scale, opts.textFadeThreshold) *
+      (nodeDimmed(n) ? 0.2 : 1) *
+      n.screen.visibility;
+    if (alpha > HIDDEN) pushLabel(scene, n, n.screen.scale, alpha);
   }
-  // The hovered label goes last, on top, and stays readable however far the graph is zoomed out.
-  if (hoveredNode) pushLabel(scene, hoveredNode, scaleK, Math.max(scaleK, 1 / k), 1);
+  // The hovered label goes last, on top, and is always readable.
+  if (hoveredNode && hoveredNode.screen.visibility > HIDDEN) {
+    pushLabel(scene, hoveredNode, Math.max(hoveredNode.screen.scale, 1), 1);
+  }
 
   return scene;
 }
 
-function pushLabel(scene: Scene, n: RenderNode, scaleK: number, scale: number, alpha: number) {
+function pushLabel(scene: Scene, n: RenderNode, scale: number, alpha: number) {
   const rect = n.label;
   if (!rect || rect.w <= 0) return;
   const w = rect.w * scale;
@@ -356,8 +401,8 @@ function pushLabel(scene: Scene, n: RenderNode, scaleK: number, scale: number, a
   const o = scene.labels.alloc();
   const d = scene.labels.data;
   // Centred under the node.
-  d[o] = (n.sim.x ?? 0) - w / 2;
-  d[o + 1] = (n.sim.y ?? 0) + (n.sim.radius + 5) * scaleK;
+  d[o] = n.screen.x - w / 2;
+  d[o + 1] = n.screen.y + n.sim.radius * n.screen.scale + 5 * scale;
   d[o + 2] = w;
   d[o + 3] = h;
   d[o + 4] = rect.u0;

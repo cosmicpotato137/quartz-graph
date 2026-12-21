@@ -4,7 +4,7 @@
 export interface GraphDisplayOptions {
   /** Draw arrowheads showing which way each link points. */
   arrows: boolean;
-  /** Zoom level (as log2) at which labels are fully visible; they fade out over the octave below. Obsidian's slider runs from -3 to 3. */
+  /** Lens scale (as log2) at which labels are fully visible; they fade out over the octave below. Obsidian's slider runs from -3 to 3. */
   textFadeThreshold: number;
   /** Node size multiplier. Obsidian's slider runs from 0.1 to 5. */
   nodeSize: number;
@@ -19,6 +19,15 @@ export interface GraphDisplayOptions {
   organicBlend: number;
   /** Opacity of the soft halo around the membrane, 0 to 1. */
   organicGlow: number;
+  /**
+   * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
+   * `"scroll"` keeps a lens at the centre and lets you drag the graph underneath it, with nodes
+   * shrinking away towards the edges. `"auto"` uses `"scroll"` on touch screens and `"focus"`
+   * otherwise.
+   */
+  lens: "auto" | "focus" | "scroll";
+  /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 8. */
+  lensMagnification: number;
 }
 
 export interface GraphForceOptions {
@@ -40,6 +49,8 @@ export const defaultDisplayOptions: GraphDisplayOptions = {
   organic: true,
   organicBlend: 1,
   organicGlow: 0.25,
+  lens: "auto",
+  lensMagnification: 2.5,
 };
 
 export const defaultForceOptions: GraphForceOptions = {
@@ -75,11 +86,7 @@ export function nodeRadius(weight: number, nodeSize: number): number {
   return nodeSize * Math.min(6 + 3 * Math.sqrt(Math.max(0, weight)), 40);
 }
 
-/** Nodes and labels are scaled by this so they grow and shrink more slowly than the zoom. */
-export function nodeScale(zoom: number): number {
-  return Math.sqrt(1 / zoom);
-}
-
-export function textAlpha(zoom: number, textFadeThreshold: number): number {
-  return clamp(Math.log2(zoom) + 1 - textFadeThreshold, 0, 1);
+/** Label opacity at a given scale: fully visible at 2^threshold, gone an octave below. */
+export function textAlpha(scale: number, textFadeThreshold: number): number {
+  return clamp(Math.log2(scale) + 1 - textFadeThreshold, 0, 1);
 }

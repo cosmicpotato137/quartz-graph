@@ -52,8 +52,8 @@ const PAD = 4;
 
 /**
  * Rasterises `texts` at `fontPx` CSS pixels into one canvas no bigger than `maxSize` square. Text is
- * drawn at up to 2x device resolution so it stays sharp when zoomed in, and at less when that would
- * not fit.
+ * drawn at device resolution times `maxScale` (the most a label is ever enlarged), up to 4x, so it
+ * stays sharp when magnified, and at less when that would not fit.
  */
 export function buildLabelAtlas(
   texts: string[],
@@ -61,12 +61,13 @@ export function buildLabelAtlas(
   family: string,
   dpr: number,
   maxSize: number,
+  maxScale = 2,
 ): LabelAtlas {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("2D canvas unavailable for graph labels");
 
-  let scale = Math.min(4, 2 * Math.max(dpr, 1));
+  let scale = Math.min(4, Math.max(1, maxScale) * Math.max(dpr, 1));
   for (;;) {
     const px = fontPx * scale;
     ctx.font = `${px}px ${family}`;

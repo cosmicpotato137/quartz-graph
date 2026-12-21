@@ -16,15 +16,24 @@ import {
   repelStrength,
   sliderToStrength,
 } from "./obsidian";
+import { clampCentre, unproject } from "./lens";
 import { createRenderer } from "./renderer";
-import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest } from "./scene";
+import {
+  SHAPE_DIAMOND,
+  SHAPE_DISC,
+  applyHover,
+  buildScene,
+  createScene,
+  hitTest,
+  projectNodes,
+} from "./scene";
 
-// The graph runs in two stages each frame: compute (graph model, d3-force physics, then flat
-// instance buffers in scene.ts) and render (one WebGL2 canvas, renderer.ts). D3 is only used for
-// physics and for the zoom and drag gestures.
+// The graph runs in two stages each frame. Compute: the graph model (layout.ts), a d3-force physics
+// step, then fit + lens placement (lens.ts) and flat instance buffers in screen pixels (scene.ts).
+// Render: one WebGL2 canvas (renderer.ts). D3 is only used for the physics.
 
 (function () {
-  // Obsidian's zoom range.
+  // Limits on how far the layout is scaled to fit the canvas (Obsidian's zoom range).
   var MIN_ZOOM = 1 / 128;
   var MAX_ZOOM = 8;
 
@@ -156,7 +165,6 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
       var display = config.display || {};
       var forces = config.forces || {};
       var enableDrag = config.drag;
-      var enableZoom = config.zoom;
       var scale = numberOr(config.scale, 1);
       var fontSize = numberOr(config.fontSize, 0.6);
       var focusOnHover = !!config.focusOnHover;
@@ -269,6 +277,18 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
       }
       sceneOptions.organic = sceneOptions.organic && renderer.organicSupported;
 
+      var lensMode =
+        display.lens === "focus" || display.lens === "scroll"
+          ? display.lens
+          : window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+            ? "scroll"
+            : "focus";
+      var magnification = clamp(
+        numberOr(display.lensMagnification, defaultDisplayOptions.lensMagnification),
+        1,
+        8,
+      );
+
       var atlas = buildLabelAtlas(
         nodes.map(function (n) {
           return n.text;
@@ -277,11 +297,13 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
         bodyFont,
         dpr,
         renderer.maxTextureSize,
+        magnification,
       );
       renderer.setLabelAtlas(atlas.canvas);
 
       var renderNodes = [];
       var renderById = new Map();
+      var currentNode = null;
       for (var i = 0; i < nodes.length; i++) {
         var node = nodes[i];
         var color =
@@ -294,6 +316,7 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
         var hollow = node.tag || node.external;
         var renderNode = {
           sim: node,
+          screen: { x: 0, y: 0, scale: 1, visibility: 1 },
           shape: node.external ? SHAPE_DIAMOND : SHAPE_DISC,
           fill: hollow ? palette.light : color,
           stroke: color,
@@ -304,6 +327,7 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
         };
         renderNodes.push(renderNode);
         renderById.set(node.id, renderNode);
+        if (node.id === slug) currentNode = node;
       }
 
       // Obsidian draws one line for a pair of notes that link to each other, but an arrow for each.
@@ -317,20 +341,151 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
         };
       });
 
+      // --- Lens: world -> layout (fit) -> screen (lens). ---
+
+      var lens = {
+        mode: lensMode,
+        width: width,
+        height: height,
+        margin: 12,
+        cx: width / 2,
+        cy: height / 2,
+        magnification: magnification,
+      };
+      // Where the focus lens is heading: the pointer, or the centre when it leaves.
+      var lensTarget = [width / 2, height / 2];
+      var fit = { k: 1, x: width / 2, y: height / 2 };
+      var firstFrame = true;
+      // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
+      // the graph) until the user drags.
+      var scrollFocus = null;
+      var velocity = [0, 0];
+
+      function graphBounds() {
+        var b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+        for (var i = 0; i < nodes.length; i++) {
+          var n = nodes[i];
+          if (n.x < b.minX) b.minX = n.x;
+          if (n.x > b.maxX) b.maxX = n.x;
+          if (n.y < b.minY) b.minY = n.y;
+          if (n.y > b.maxY) b.maxY = n.y;
+        }
+        return b;
+      }
+
+      function defaultScrollFocus() {
+        if (currentNode && isFinite(currentNode.x)) return [currentNode.x, currentNode.y];
+        var b = graphBounds();
+        return isFinite(b.minX) ? [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2] : [0, 0];
+      }
+
+      function targetFit() {
+        var b = graphBounds();
+        if (!isFinite(b.minX)) return { k: 1, x: width / 2, y: height / 2 };
+        if (lensMode === "focus") {
+          // The whole graph fits inside the canvas; the lens only rearranges it.
+          var inner = 2 * lens.margin + 12;
+          var fitX = Math.max(width - inner, 1) / Math.max(b.maxX - b.minX, 1);
+          var fitY = Math.max(height - inner, 1) / Math.max(b.maxY - b.minY, 1);
+          var k = clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
+          return {
+            k: k,
+            x: width / 2 - (k * (b.minX + b.maxX)) / 2,
+            y: height / 2 - (k * (b.minY + b.maxY)) / 2,
+          };
+        }
+        // Scroll lens: size the layout so an average link spans about a quarter of the canvas at
+        // the centre. Bigger graphs extend past the edges, and are dragged into view.
+        var total = 0;
+        for (var i = 0; i < model.links.length; i++) {
+          var l = model.links[i];
+          total += Math.hypot(l.target.x - l.source.x, l.target.y - l.source.y);
+        }
+        var mean = model.links.length > 0 ? total / model.links.length : 100;
+        var ks = clamp(
+          ((0.25 * Math.min(width, height)) / (magnification * Math.max(mean, 1))) * scale,
+          MIN_ZOOM,
+          MAX_ZOOM,
+        );
+        var f = scrollFocus || defaultScrollFocus();
+        return { k: ks, x: width / 2 - ks * f[0], y: height / 2 - ks * f[1] };
+      }
+
+      /** Eases the fit and the lens towards their targets; true if anything moved. */
+      function stepView(dt) {
+        var target = targetFit();
+        var moved = false;
+        if (firstFrame) {
+          fit = target;
+          moved = true;
+        } else if (dragged) {
+          // Hold the fit still while a node is held, so the graph doesn't rescale under the pointer.
+        } else {
+          // In scroll mode the centre tracks the focus exactly, so dragging never lags.
+          var ease = 0.15;
+          var k = fit.k + (target.k - fit.k) * ease;
+          var nx, ny;
+          if (lensMode === "scroll") {
+            var f = scrollFocus || defaultScrollFocus();
+            nx = width / 2 - k * f[0];
+            ny = height / 2 - k * f[1];
+          } else {
+            nx = fit.x + (target.x - fit.x) * ease;
+            ny = fit.y + (target.y - fit.y) * ease;
+          }
+          moved =
+            Math.abs(k - fit.k) > fit.k * 1e-4 ||
+            Math.abs(nx - fit.x) > 0.01 ||
+            Math.abs(ny - fit.y) > 0.01;
+          fit = { k: k, x: nx, y: ny };
+        }
+
+        if (lensMode === "focus") {
+          var c = clampCentre(lens, lensTarget[0], lensTarget[1]);
+          var lx = firstFrame || dragged ? c[0] : lens.cx + (c[0] - lens.cx) * 0.3;
+          var ly = firstFrame || dragged ? c[1] : lens.cy + (c[1] - lens.cy) * 0.3;
+          if (Math.abs(lx - lens.cx) > 0.01 || Math.abs(ly - lens.cy) > 0.01) moved = true;
+          lens.cx = lx;
+          lens.cy = ly;
+        } else if (!pointer && (velocity[0] !== 0 || velocity[1] !== 0)) {
+          // Momentum after a fling, slowing down like a scroll view.
+          panBy(velocity[0] * dt, velocity[1] * dt);
+          var decay = Math.pow(0.94, dt / 16);
+          velocity[0] *= decay;
+          velocity[1] *= decay;
+          if (Math.hypot(velocity[0], velocity[1]) < 0.01) velocity = [0, 0];
+          moved = true;
+        }
+        firstFrame = false;
+        return moved;
+      }
+
+      /** Scroll lens: moves the graph by a screen-space delta, one to one at the centre. */
+      function panBy(dx, dy) {
+        if (!scrollFocus) scrollFocus = defaultScrollFocus();
+        var perPixel = 1 / (fit.k * magnification);
+        scrollFocus = [scrollFocus[0] - dx * perPixel, scrollFocus[1] - dy * perPixel];
+      }
+
+      /** The world point shown at a screen point. */
+      function screenToWorld(sx, sy) {
+        var u = unproject(lens, sx, sy);
+        return [(u[0] - fit.x) / fit.k, (u[1] - fit.y) / fit.k];
+      }
+
+      // --- Interaction: hover, node dragging (focus lens), graph dragging (scroll lens), taps. ---
+
       var hoveredNodeId = null;
-      var dragStartTime = 0;
-      var dragging = false;
       var dirty = true;
-      // Keep the whole graph in view while it settles, until the user pans, zooms or drags.
-      var autoFit = true;
-      var currentTransform = d3.zoomIdentity;
-      var zoomBehavior = null;
-      var canvasSelection = d3.select(canvas);
+      var pointer = null;
+      // The node being dragged with the focus lens.
+      var dragged = null;
       renderer.onRestored = function () {
         dirty = true;
       };
 
       function updateHoverInfo(newHoveredId) {
+        if (newHoveredId === hoveredNodeId) return;
         hoveredNodeId = newHoveredId;
         applyHover(renderNodes, renderLinks, newHoveredId);
         canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
@@ -345,190 +500,155 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
         }
       }
 
-      /** The node under a point in canvas CSS pixels, or null. */
-      function nodeAt(px, py) {
-        var t = currentTransform;
-        return hitTest(nodes, (px - t.x) / t.k, (py - t.y) / t.k, t.k);
-      }
-
-      function pointerPosition(event) {
+      function localPoint(event) {
         var rect = canvas.getBoundingClientRect();
         return [event.clientX - rect.left, event.clientY - rect.top];
       }
 
+      function nodeIdAt(p) {
+        var hit = hitTest(renderNodes, p[0], p[1]);
+        return hit ? hit.sim.id : null;
+      }
+
+      function onPointerDown(event) {
+        if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
+        var p = localPoint(event);
+        var hit = hitTest(renderNodes, p[0], p[1]);
+        pointer = {
+          id: event.pointerId,
+          start: p,
+          last: p,
+          lastTime: event.timeStamp,
+          startTime: event.timeStamp,
+          moved: false,
+        };
+        velocity = [0, 0];
+        if (canvas.setPointerCapture) {
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch (_) {
+            // Synthetic pointers can't be captured.
+          }
+        }
+        if (lensMode === "focus") {
+          lensTarget = p;
+          if (hit && enableDrag) {
+            // Reheat the way Obsidian does while a node is held, rather than at full strength.
+            dragged = hit.sim;
+            dragged.fx = dragged.x;
+            dragged.fy = dragged.y;
+            simulation.alpha(Math.max(simulation.alpha(), 0.3)).alphaTarget(0.3);
+          }
+        }
+        updateHoverInfo(hit ? hit.sim.id : null);
+      }
+
       function onPointerMove(event) {
-        // Leave hover alone while a node is held or the view is being panned.
-        if (dragging || event.buttons !== 0) return;
-        var p = pointerPosition(event);
-        var n = nodeAt(p[0], p[1]);
-        var id = n ? n.id : null;
-        if (id !== hoveredNodeId) updateHoverInfo(id);
-      }
-
-      function onPointerLeave() {
-        if (!dragging && hoveredNodeId !== null) updateHoverInfo(null);
-      }
-
-      function onClick(event) {
-        var p = pointerPosition(event);
-        var n = nodeAt(p[0], p[1]);
-        if (n) openNode(n);
-      }
-
-      canvas.addEventListener("pointermove", onPointerMove);
-      canvas.addEventListener("pointerleave", onPointerLeave);
-
-      function applyTransform(transform) {
-        currentTransform = transform;
-        dirty = true;
-      }
-
-      function setTransform(transform) {
-        if (zoomBehavior) {
-          // Routed through d3-zoom so its internal state stays in sync for the next gesture.
-          canvasSelection.call(zoomBehavior.transform, transform);
-        } else {
-          applyTransform(transform);
-        }
-      }
-
-      function fittedTransform() {
-        var minX = Infinity;
-        var minY = Infinity;
-        var maxX = -Infinity;
-        var maxY = -Infinity;
-        for (var i = 0; i < nodes.length; i++) {
-          var n = nodes[i];
-          if (n.x < minX) minX = n.x;
-          if (n.x > maxX) maxX = n.x;
-          if (n.y < minY) minY = n.y;
-          if (n.y > maxY) maxY = n.y;
-        }
-        if (!isFinite(minX) || !isFinite(minY)) {
-          return d3.zoomIdentity.translate(width / 2, height / 2);
-        }
-
-        var padding = 24;
-        var fitX = Math.max(width - 2 * padding, 1) / Math.max(maxX - minX, 1);
-        var fitY = Math.max(height - 2 * padding, 1) / Math.max(maxY - minY, 1);
-        var k = clamp(Math.min(fitX, fitY, 1) * scale, MIN_ZOOM, MAX_ZOOM);
-        return d3.zoomIdentity
-          .translate(width / 2 - (k * (minX + maxX)) / 2, height / 2 - (k * (minY + maxY)) / 2)
-          .scale(k);
-      }
-
-      function stepAutoFit(snap) {
-        var target = fittedTransform();
-        if (snap) {
-          setTransform(target);
+        var p = localPoint(event);
+        if (!pointer || event.pointerId !== pointer.id) {
+          // Plain hovering: the focus lens follows the mouse.
+          if (event.pointerType === "touch") return;
+          if (lensMode === "focus") {
+            lensTarget = p;
+            dirty = true;
+          }
+          updateHoverInfo(nodeIdAt(p));
           return;
         }
 
-        // Ease the zoom and the world point at the centre of the canvas towards the target.
-        var t = currentTransform;
-        var ease = 0.15;
-        var k = t.k + (target.k - t.k) * ease;
-        var cx = (width / 2 - t.x) / t.k;
-        var cy = (height / 2 - t.y) / t.k;
-        cx += ((width / 2 - target.x) / target.k - cx) * ease;
-        cy += ((height / 2 - target.y) / target.k - cy) * ease;
-        var next = d3.zoomIdentity.translate(width / 2 - k * cx, height / 2 - k * cy).scale(k);
+        var dx = p[0] - pointer.last[0];
+        var dy = p[1] - pointer.last[1];
+        var dt = Math.max(event.timeStamp - pointer.lastTime, 1);
+        pointer.last = p;
+        pointer.lastTime = event.timeStamp;
+        if (Math.hypot(p[0] - pointer.start[0], p[1] - pointer.start[1]) > 6) pointer.moved = true;
 
-        var settled =
-          Math.abs(next.k - t.k) < t.k * 1e-4 &&
-          Math.abs(next.x - t.x) < 0.05 &&
-          Math.abs(next.y - t.y) < 0.05;
-        if (!settled) {
-          setTransform(next);
+        if (lensMode === "focus") {
+          lensTarget = p;
+          if (dragged) {
+            // Keep the held node under the pointer, wherever the lens has put things.
+            var w = screenToWorld(p[0], p[1]);
+            dragged.fx = w[0];
+            dragged.fy = w[1];
+          }
+        } else if (pointer.moved) {
+          panBy(dx, dy);
+          // Smoothed pointer velocity, in pixels per millisecond, for the fling.
+          velocity = [0.7 * velocity[0] + (0.3 * dx) / dt, 0.7 * velocity[1] + (0.3 * dy) / dt];
+          if (hoveredNodeId !== null) updateHoverInfo(null);
         }
+        dirty = true;
       }
 
-      if (enableDrag) {
-        var drag = d3
-          .drag()
-          .container(canvas)
-          .subject(function (event) {
-            return nodeAt(event.x, event.y);
-          })
-          .on("start", function (event) {
-            // Reheat the way Obsidian does while a node is held, rather than at full strength.
-            if (!event.active) {
-              simulation.alpha(Math.max(simulation.alpha(), 0.3)).alphaTarget(0.3);
-            }
-            event.subject.fx = event.subject.x;
-            event.subject.fy = event.subject.y;
-            dragStartTime = Date.now();
-            dragging = true;
-            autoFit = false;
-            updateHoverInfo(event.subject.id);
-          })
-          .on("drag", function (event) {
-            event.subject.fx += event.dx / currentTransform.k;
-            event.subject.fy += event.dy / currentTransform.k;
-          })
-          .on("end", function (event) {
-            if (!event.active) simulation.alphaTarget(0);
-            event.subject.fx = null;
-            event.subject.fy = null;
-            dragging = false;
-            updateHoverInfo(null);
-
-            if (Date.now() - dragStartTime < 500) {
-              openNode(event.subject);
-            }
-          });
-
-        canvasSelection.call(drag);
-      } else {
-        canvas.addEventListener("click", onClick);
+      function onPointerUp(event) {
+        if (!pointer || event.pointerId !== pointer.id) return;
+        var p = localPoint(event);
+        var tap = !pointer.moved && event.timeStamp - pointer.startTime < 500;
+        // A pause before letting go cancels the fling.
+        if (event.timeStamp - pointer.lastTime > 80) velocity = [0, 0];
+        if (dragged) {
+          simulation.alphaTarget(0);
+          dragged.fx = null;
+          dragged.fy = null;
+          dragged = null;
+        }
+        pointer = null;
+        if (event.type === "pointerup" && tap) {
+          var hit = hitTest(renderNodes, p[0], p[1]);
+          if (hit) openNode(hit.sim);
+        }
+        if (event.pointerType === "touch") updateHoverInfo(null);
+        dirty = true;
       }
 
-      if (enableZoom) {
-        zoomBehavior = d3
-          .zoom()
-          .extent([
-            [0, 0],
-            [width, height],
-          ])
-          .scaleExtent([MIN_ZOOM, MAX_ZOOM])
-          .on("zoom", function (event) {
-            if (event.sourceEvent) autoFit = false;
-            applyTransform(event.transform);
-          });
-
-        canvasSelection.call(zoomBehavior);
+      function onPointerLeave(event) {
+        if (pointer || event.pointerType === "touch") return;
+        lensTarget = [width / 2, height / 2];
+        updateHoverInfo(null);
+        dirty = true;
       }
+
+      canvas.addEventListener("pointerdown", onPointerDown);
+      canvas.addEventListener("pointermove", onPointerMove);
+      canvas.addEventListener("pointerup", onPointerUp);
+      canvas.addEventListener("pointercancel", onPointerUp);
+      canvas.addEventListener("pointerleave", onPointerLeave);
 
       var scene = createScene();
       var sceneInput = {
         nodes: renderNodes,
         links: renderLinks,
         hoveredId: null,
-        view: currentTransform,
         options: sceneOptions,
         palette: palette,
       };
 
-      // One loop: step the physics, then build the frame's instance buffers and draw them.
+      // One loop: step the physics, place everything through the fit and the lens, then build the
+      // frame's instance buffers and draw them.
       var stopAnimation = false;
-      var firstFrame = true;
-      function animate() {
+      var lastTime = performance.now();
+      function animate(now) {
         if (stopAnimation) return;
+        var dt = Math.min(Math.max((now || performance.now()) - lastTime, 0), 50);
+        lastTime = now || performance.now();
 
         if (simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
           dirty = true;
         }
-
-        if (autoFit) {
-          stepAutoFit(firstFrame);
+        if (stepView(dt)) dirty = true;
+        if (dragged && pointer) {
+          // Re-pin every frame, so the held node sits exactly under the pointer.
+          var w = screenToWorld(pointer.last[0], pointer.last[1]);
+          dragged.fx = dragged.x = w[0];
+          dragged.fy = dragged.y = w[1];
+          dirty = true;
         }
-        firstFrame = false;
 
         if (dirty) {
           dirty = false;
+          projectNodes(renderNodes, fit, lens);
           sceneInput.hoveredId = hoveredNodeId;
-          sceneInput.view = currentTransform;
           buildScene(sceneInput, scene);
           renderer.render(scene);
         }
@@ -540,10 +660,11 @@ import { SHAPE_DIAMOND, SHAPE_DISC, applyHover, buildScene, createScene, hitTest
       return function () {
         stopAnimation = true;
         simulation.stop();
-        canvasSelection.on(".zoom", null).on(".drag", null);
+        canvas.removeEventListener("pointerdown", onPointerDown);
         canvas.removeEventListener("pointermove", onPointerMove);
+        canvas.removeEventListener("pointerup", onPointerUp);
+        canvas.removeEventListener("pointercancel", onPointerUp);
         canvas.removeEventListener("pointerleave", onPointerLeave);
-        canvas.removeEventListener("click", onClick);
         renderer.destroy();
       };
     }

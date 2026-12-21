@@ -2,9 +2,16 @@ import { describe, expect, it } from "vitest";
 import { mixRgb, parseRgb, type RGB } from "../src/components/scripts/color";
 import { packShelves } from "../src/components/scripts/labels";
 import { buildGraphModel, type ContentDetails } from "../src/components/scripts/layout";
-import { nodeScale } from "../src/components/scripts/obsidian";
+import {
+  clampCentre,
+  project,
+  unproject,
+  visibility,
+  type Lens,
+} from "../src/components/scripts/lens";
 import {
   ARROW_STRIDE,
+  BASE_BLEND_PX,
   FIELD_STRIDE,
   InstanceBuffer,
   LABEL_STRIDE,
@@ -14,6 +21,8 @@ import {
   applyHover,
   buildScene,
   hitTest,
+  layoutNodeScale,
+  projectNodes,
   type RenderLink,
   type RenderNode,
   type SceneInput,
@@ -113,6 +122,8 @@ describe("buildGraphModel", () => {
 function renderNode(id: string, x: number, y: number, color: RGB, radius = 10): RenderNode {
   return {
     sim: { id, x, y, radius },
+    // Already projected: tests place nodes directly in screen pixels at scale 1.
+    screen: { x, y, scale: 1, visibility: 1 },
     shape: SHAPE_DISC,
     fill: color,
     stroke: color,
@@ -136,7 +147,6 @@ function setup(options: Partial<SceneOptions> = {}): SceneInput {
     nodes: [a, b, c],
     links,
     hoveredId: null,
-    view: { k: 1, x: 0, y: 0 },
     options: {
       organic: true,
       organicBlend: 1,
@@ -168,6 +178,19 @@ describe("buildScene", () => {
     expect(Array.from(f.subarray(o + 7, o + 10))).toEqual(red);
     expect(Array.from(f.subarray(o + 10, o + 13))).toEqual(blue);
     expect(Array.from(f.subarray(o + 13, o + 16))).toEqual(palette.lightgray.map(Math.fround));
+    expect(Array.from(f.subarray(o + 16, o + 18))).toEqual([1, 1]);
+  });
+
+  it("keeps effect sizes fixed in pixels however big the lens makes nodes", () => {
+    const small = setup();
+    const big = setup();
+    for (const n of big.nodes) n.screen.scale = 3;
+    const a = buildScene(small);
+    const b = buildScene(big);
+    expect(b.membrane).toEqual(a.membrane);
+    expect(a.membrane!.blend).toBe(BASE_BLEND_PX);
+    // Nodes themselves do grow.
+    expect(b.nodes.data[2]).toBe(3 * a.nodes.data[2]!);
   });
 
   it("draws plain lines, highlighted ones last, when not organic", () => {
@@ -214,13 +237,18 @@ describe("buildScene", () => {
     expect(scene.labels.data[lastLabel]).toBeCloseTo(-20);
   });
 
-  it("scales nodes and fades labels with the zoom", () => {
+  it("fades labels on shrunken nodes and drops nodes that have vanished", () => {
     const input = setup();
-    input.view = { k: 0.25, x: 0, y: 0 };
+    input.nodes[0]!.screen.scale = 0.4;
+    input.nodes[2]!.screen.visibility = 0;
     const scene = buildScene(input);
-    expect(scene.nodes.data[2]).toBeCloseTo(10 * nodeScale(0.25));
-    // Below the text fade threshold, unhovered labels disappear.
-    expect(scene.labels.count).toBe(0);
+    // c is gone from every pass; a keeps its node but loses its label.
+    expect(scene.nodes.count).toBe(2);
+    expect(scene.labels.count).toBe(1);
+    // Nodes a and b, and the a -> b link; b -> c fades out along its length.
+    expect(scene.field.count).toBe(2 + 2);
+    const last = 3 * FIELD_STRIDE;
+    expect(Array.from(scene.field.data.subarray(last + 16, last + 18))).toEqual([1, 0]);
   });
 
   it("reuses the scene's buffers between frames", () => {
@@ -245,15 +273,103 @@ describe("hover and hit testing", () => {
     expect(nodes.some((n) => n.active)).toBe(false);
   });
 
-  it("finds the closest node under a point, with a few pixels of slack", () => {
-    const nodes = [
-      { id: "a", x: 0, y: 0, radius: 10 },
-      { id: "b", x: 15, y: 0, radius: 10 },
-    ];
-    expect(hitTest(nodes, 2, 0, 1)?.id).toBe("a");
-    expect(hitTest(nodes, 12, 0, 1)?.id).toBe("b");
-    expect(hitTest(nodes, 0, 13, 1)?.id).toBe("a");
-    expect(hitTest(nodes, 0, 15, 1)).toBeNull();
+  it("finds the closest visible node on screen, with a few pixels of slack", () => {
+    const a = renderNode("a", 0, 0, red);
+    const b = renderNode("b", 15, 0, red);
+    expect(hitTest([a, b], 2, 0)?.sim.id).toBe("a");
+    expect(hitTest([a, b], 12, 0)?.sim.id).toBe("b");
+    expect(hitTest([a, b], 0, 13)?.sim.id).toBe("a");
+    expect(hitTest([a, b], 0, 15)).toBeNull();
+    // Bigger on screen means a bigger target.
+    a.screen.scale = 2;
+    expect(hitTest([a, b], 0, 23)?.sim.id).toBe("a");
+    // Vanishing nodes can't be hit.
+    a.screen.visibility = 0.2;
+    expect(hitTest([a, b], 0, 0)).toBeNull();
+  });
+});
+
+describe("lens", () => {
+  const W = 400;
+  const H = 300;
+  const lens = (mode: Lens["mode"], cx = W / 2, cy = H / 2): Lens => ({
+    mode,
+    width: W,
+    height: H,
+    margin: 10,
+    cx,
+    cy,
+    magnification: 2.5,
+  });
+
+  for (const mode of ["focus", "scroll"] as const) {
+    it(`${mode}: keeps every point inside the canvas and round-trips`, () => {
+      const l = lens(mode, 120, 90);
+      const far = mode === "focus" ? 1 : 50;
+      for (let i = 0; i < 400; i++) {
+        const ux = 10 + ((i * 37) % 380) * far;
+        const uy = 10 + ((i * 53) % 280) * far;
+        const p = project(l, ux, uy);
+        expect(p.x).toBeGreaterThanOrEqual(10 - 1e-6);
+        expect(p.x).toBeLessThanOrEqual(W - 10 + 1e-6);
+        expect(p.y).toBeGreaterThanOrEqual(10 - 1e-6);
+        expect(p.y).toBeLessThanOrEqual(H - 10 + 1e-6);
+      }
+      // Inverting is only needed under the pointer, inside the canvas. Far out in scroll mode,
+      // tanh rounds to 1 and positions can't be recovered (nor do they need to be).
+      for (let i = 0; i < 400; i++) {
+        const ux = 10 + ((i * 37) % 380);
+        const uy = 10 + ((i * 53) % 280);
+        const p = project(l, ux, uy);
+        const [bx, by] = unproject(l, p.x, p.y);
+        expect(bx).toBeCloseTo(ux, 3);
+        expect(by).toBeCloseTo(uy, 3);
+      }
+    });
+
+    it(`${mode}: magnifies the centre and shrinks towards the rim`, () => {
+      const l = lens(mode);
+      expect(project(l, W / 2, H / 2).scale).toBeCloseTo(2.5);
+      let previous = Infinity;
+      for (let x = W / 2 + 1; x < W - 10; x += 10) {
+        const s = project(l, x, H / 2).scale;
+        expect(s).toBeLessThan(previous);
+        previous = s;
+      }
+    });
+  }
+
+  it("focus: leaves the canvas rim where it is", () => {
+    const l = lens("focus", 100, 100);
+    const p = project(l, W - 10, 50);
+    expect(p.x).toBeCloseTo(W - 10);
+    expect(project(l, 100, 100)).toEqual({ x: 100, y: 100, scale: 2.5 });
+  });
+
+  it("scroll: shrinks far-away nodes until they vanish", () => {
+    const l = lens("scroll");
+    const far = project(l, W / 2 + 2000, H / 2);
+    expect(far.scale).toBeLessThan(0.01);
+    expect(visibility(10 * far.scale)).toBe(0);
+    expect(visibility(10 * project(l, W / 2, H / 2).scale)).toBe(1);
+  });
+
+  it("keeps a moving focus inside the margin", () => {
+    expect(clampCentre(lens("focus"), -5, 500)).toEqual([10, H - 10]);
+  });
+
+  it("projects nodes through the fit and the lens", () => {
+    const n = renderNode("a", 5, -5, red);
+    projectNodes([n], { k: 1, x: W / 2 - 5, y: H / 2 + 5 }, lens("focus"));
+    expect(n.screen).toEqual({ x: W / 2, y: H / 2, scale: 2.5, visibility: 1 });
+  });
+
+  it("draws nodes smaller when a big layout is squeezed to fit, but not as much smaller", () => {
+    const n = renderNode("a", 50, -50, red);
+    projectNodes([n], { k: 0.25, x: W / 2 - 12.5, y: H / 2 + 12.5 }, lens("focus"));
+    expect(n.screen.x).toBeCloseTo(W / 2);
+    expect(n.screen.scale).toBeCloseTo(2.5 * 0.5);
+    expect(layoutNodeScale(100)).toBeCloseTo(Math.SQRT2);
   });
 });
 

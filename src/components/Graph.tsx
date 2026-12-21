@@ -18,10 +18,12 @@ import {
 export type { GraphDisplayOptions, GraphForceOptions };
 
 export interface D3Config {
+  /** Drag nodes around (with the "focus" lens; the "scroll" lens drags the whole graph). */
   drag: boolean;
+  /** @deprecated Ignored: the graph is always fitted to the canvas, and the lens replaces zooming. */
   zoom: boolean;
   depth: number;
-  /** Zoom relative to fitting the whole graph in view (1 = fit). */
+  /** How spread out the graph is under the lens (1 = default). */
   scale: number;
   fontSize: number;
   removeTags: string[];

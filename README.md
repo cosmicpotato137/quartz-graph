@@ -9,7 +9,7 @@ The Graph View component for Quartz - visualize your digital garden as an intera
 - ⚡ **Smooth Animations** - D3 force simulation, drawn by a single WebGL2 canvas
 - 🏷️ **Tag Support** - Visualize tags as nodes in the graph
 - 🔗 **External Links** - Show each external link as its own node, labelled with its link text
-- 🖱️ **Interactive Controls** - Drag, zoom, and pan around the graph
+- 🔍 **Lens** - The whole graph always fits the canvas; nodes grow under the mouse, or scroll past a lens on touch screens
 - 💾 **Visited Tracking** - Highlights pages you've already visited
 - ⌨️ **Keyboard Shortcuts** - Press `Ctrl/Cmd + G` to toggle the global graph
 
@@ -70,13 +70,13 @@ ExternalPlugin.Graph({
 
 ```typescript
 interface D3Config {
-  /** Enable node dragging */
+  /** Drag nodes around (with the "focus" lens; the "scroll" lens drags the whole graph) */
   drag: boolean;
-  /** Enable zooming */
+  /** Deprecated and ignored: the lens replaces zooming and panning */
   zoom: boolean;
   /** Depth of connections to show (-1 for all) */
   depth: number;
-  /** Zoom relative to fitting the whole graph in view (1 = fit) */
+  /** How spread out the graph is under the lens (1 = default) */
   scale: number;
   /** Label font size */
   fontSize: number;
@@ -91,7 +91,7 @@ interface D3Config {
   display: {
     /** Draw arrowheads showing which way each link points */
     arrows: boolean;
-    /** Zoom level at which labels fade in (-3 to 3); lower shows labels from further out */
+    /** Node scale at which labels fade in (-3 to 3); lower shows labels on smaller nodes */
     textFadeThreshold: number;
     /** Node size multiplier (0.1 to 5) */
     nodeSize: number;
@@ -103,6 +103,10 @@ interface D3Config {
     organicBlend: number;
     /** Opacity of the soft halo around the membrane (0 to 1) */
     organicGlow: number;
+    /** "focus" magnifies around the mouse, "scroll" drags the graph under a fixed lens; "auto" picks by device */
+    lens: "auto" | "focus" | "scroll";
+    /** How much bigger nodes are at the lens centre (1 to 8) */
+    lensMagnification: number;
   };
   forces: {
     /** Pull towards the centre (0 to 1) */
@@ -148,6 +152,33 @@ plugins:
 
 Browsers that can't render to half-float textures fall back to plain lines.
 
+Smoothing, glow, link width and arrows are fixed sizes in pixels, so they look the same wherever the lens makes nodes
+bigger or smaller. On a dense graph that can make the membrane spongy; lower `organicBlend` to tighten it.
+
+## Lens
+
+There is no zooming or panning. The whole graph is always fitted inside the canvas, and a radial lens decides how big
+each node is drawn, in the spirit of M. C. Escher's _Circle Limit_ prints: nodes are largest at the lens centre and
+shrink towards the rim, which they never cross.
+
+- **`focus`** (default with a mouse) - the lens follows the pointer, so the nodes under it grow and spread apart while
+  the rest compress towards the edges. With the pointer outside, it rests at the centre. Nodes can still be dragged.
+- **`scroll`** (default on touch screens) - the lens stays at the centre, starting on the current page. Dragging moves
+  the graph underneath it, with momentum, like the Apple Watch app grid: nodes are large in the middle, shrink towards
+  the edges, and fade out once they're too small. Tap a node to open it.
+
+`lens: "auto"` picks `scroll` when the main pointer is coarse (a touch screen) and `focus` otherwise.
+
+```yaml title="quartz.config.yaml"
+plugins:
+  - source: github:quartz-community/graph
+    options:
+      globalGraph:
+        display:
+          lens: scroll # Apple Watch-style everywhere
+          lensMagnification: 3.5 # bigger nodes at the centre
+```
+
 ## External Links
 
 Every `http`/`https` link in a page gets its own node, connected to the pages that link to it. Two links to
@@ -178,7 +209,7 @@ By default, the local graph:
 
 - Shows 1 level of connections (direct links only)
 - Dragging enabled
-- Zoom enabled
+- Lens picked by device (`focus` with a mouse, `scroll` on touch)
 - Tags shown as nodes
 - External links shown as nodes
 - 250px height
@@ -201,13 +232,14 @@ The Graph component fetches connection data from `/static/contentIndex.json` (ge
 Each frame then runs in two stages:
 
 1. **Compute** - the graph model is built once from the content index (`layout.ts`). Each frame, a D3 force
-   simulation steps the node positions, and `scene.ts` turns positions, zoom and hover state into flat instance
-   buffers, one per render pass. This stage is plain data with no WebGL, and is unit tested.
+   simulation steps the node positions, the layout is fitted to the canvas and placed through the lens (`lens.ts`),
+   and `scene.ts` turns the placed nodes and hover state into flat instance buffers in screen pixels, one per render
+   pass. This stage is plain data with no WebGL, and is unit tested.
 2. **Render** - `renderer.ts` uploads those buffers and draws everything into one WebGL2 canvas, back to front: the
    organic membrane (or plain lines), arrows, nodes, then labels. Labels are rasterised once into a texture atlas
    (`labels.ts`) and drawn as one batch. Shaders live in `shaders.ts`.
 
-D3 is loaded from a CDN when the graph is first rendered, and is used only for physics and the zoom and drag gestures.
+D3 is loaded from a CDN when the graph is first rendered, and is used only for physics.
 The graph needs WebGL2, and shows a message in browsers without it.
 
 Quartz's link crawler only records links between pages, so this plugin is also an emitter: it collects each page's

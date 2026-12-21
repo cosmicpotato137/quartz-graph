@@ -1,7 +1,8 @@
 // GLSL ES 3.00 shaders for every render pass. Attribute locations match the record layouts in
 // scene.ts; output colours are premultiplied by alpha.
 
-// Every pass maps world coordinates to clip space through the d3-zoom transform.
+// Every pass maps scene coordinates (CSS pixels) to clip space through a view transform. The scene
+// leaves it as identity; it's kept so a later effect can offset or scale a pass.
 const VIEW = `
 uniform vec3 u_view;   // zoom k, translate x, translate y (CSS pixels)
 uniform vec2 u_size;   // canvas size in CSS pixels
@@ -29,8 +30,9 @@ layout(location = 3) in vec2 a_radii;
 layout(location = 4) in vec3 a_c0;
 layout(location = 5) in vec3 a_c1;
 layout(location = 6) in vec3 a_tone;
+layout(location = 7) in vec2 a_vis;
 ${VIEW}
-uniform float u_pad;   // world-space margin around each shape
+uniform float u_pad;   // margin around each shape
 out vec2 v_world;
 flat out float v_type;
 flat out vec4 v_seg;
@@ -38,6 +40,7 @@ flat out vec2 v_radii;
 flat out vec3 v_c0;
 flat out vec3 v_c1;
 flat out vec3 v_tone;
+flat out vec2 v_vis;
 void main() {
   vec2 a = a_seg.xy;
   vec2 b = a_seg.zw;
@@ -56,6 +59,7 @@ void main() {
   v_c0 = a_c0;
   v_c1 = a_c1;
   v_tone = a_tone;
+  v_vis = a_vis;
 }`;
 
 export const FIELD_FS = `#version 300 es
@@ -67,13 +71,15 @@ flat in vec2 v_radii;
 flat in vec3 v_c0;
 flat in vec3 v_c1;
 flat in vec3 v_tone;
-uniform float u_blend;  // smoothing distance k, world units
-uniform float u_edge;   // link half-width at its thinnest, world units
+flat in vec2 v_vis;
+uniform float u_blend;  // smoothing distance k, CSS pixels
+uniform float u_edge;   // link half-width at its thinnest, CSS pixels
 out vec4 outColor;
 void main() {
   vec2 p = v_world;
   float d;
   vec3 col;
+  float vis = v_vis.x;
   if (v_type < 0.5) {
     d = length(p - v_seg.xy) - v_radii.x;
     col = v_c0;
@@ -87,11 +93,13 @@ void main() {
     d = length(pa - ba * h) - r;
     // Node colour at each end, so links grow out of their nodes, easing into the link tone.
     col = mix(mix(v_c0, v_c1, smoothstep(0.0, 1.0, h)), v_tone, 0.65 * (1.0 - flare));
+    vis = mix(v_vis.x, v_vis.y, h);
   }
   float x = d / u_blend;
   if (x > ${FIELD_CUTOFF.toFixed(1)}) discard;
   // Clamping the interior keeps the half-float sum from overflowing; deep inside is solid anyway.
-  float w = exp(-max(x, -4.0)) * (1.0 - smoothstep(${(FIELD_CUTOFF - 2).toFixed(1)}, ${FIELD_CUTOFF.toFixed(1)}, x));
+  // Scaling the weight by visibility pulls the surface in smoothly as a node shrinks away.
+  float w = vis * exp(-max(x, -4.0)) * (1.0 - smoothstep(${(FIELD_CUTOFF - 2).toFixed(1)}, ${FIELD_CUTOFF.toFixed(1)}, x));
   outColor = vec4(col * w, w);
 }`;
 
@@ -107,8 +115,8 @@ void main() {
 export const COMPOSITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_field;
-uniform float u_blend;       // world units
-uniform float u_pxPerWorld;  // device pixels per world unit
+uniform float u_blend;       // CSS pixels
+uniform float u_pxPerWorld;  // device pixels per scene unit
 uniform float u_glow;
 out vec4 outColor;
 void main() {
@@ -136,8 +144,8 @@ layout(location = 0) in vec2 a_corner;
 layout(location = 1) in vec4 a_seg;
 layout(location = 2) in vec4 a_color;
 ${VIEW}
-uniform float u_halfWidth;  // world units
-uniform float u_aa;         // world units per device pixel
+uniform float u_halfWidth;  // CSS pixels
+uniform float u_aa;         // CSS pixels per device pixel
 out float v_across;
 flat out float v_halfWidth;
 flat out vec4 v_color;
@@ -247,7 +255,7 @@ void main() {
 export const LABEL_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_corner;  // 0..1
-layout(location = 1) in vec4 a_rect;    // top-left x, y, width, height (world)
+layout(location = 1) in vec4 a_rect;    // top-left x, y, width, height (CSS pixels)
 layout(location = 2) in vec4 a_uv;      // u0, v0, u1, v1
 layout(location = 3) in float a_alpha;
 ${VIEW}

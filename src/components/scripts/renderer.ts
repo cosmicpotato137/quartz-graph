@@ -221,6 +221,7 @@ function setupResources(
           [4, 3, 7],
           [5, 3, 10],
           [6, 3, 13],
+          [7, 2, 16],
         ],
         ["u_pad", "u_blend", "u_edge"],
       );

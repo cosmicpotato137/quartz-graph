@@ -3,7 +3,7 @@ import { QuartzComponent } from '@quartz-community/types';
 interface GraphDisplayOptions {
     /** Draw arrowheads showing which way each link points. */
     arrows: boolean;
-    /** Zoom level (as log2) at which labels are fully visible; they fade out over the octave below. Obsidian's slider runs from -3 to 3. */
+    /** Lens scale (as log2) at which labels are fully visible; they fade out over the octave below. Obsidian's slider runs from -3 to 3. */
     textFadeThreshold: number;
     /** Node size multiplier. Obsidian's slider runs from 0.1 to 5. */
     nodeSize: number;
@@ -18,6 +18,15 @@ interface GraphDisplayOptions {
     organicBlend: number;
     /** Opacity of the soft halo around the membrane, 0 to 1. */
     organicGlow: number;
+    /**
+     * How the graph is fitted into the canvas. `"focus"` magnifies the area under the mouse;
+     * `"scroll"` keeps a lens at the centre and lets you drag the graph underneath it, with nodes
+     * shrinking away towards the edges. `"auto"` uses `"scroll"` on touch screens and `"focus"`
+     * otherwise.
+     */
+    lens: "auto" | "focus" | "scroll";
+    /** How much bigger nodes are at the lens centre than in the plain layout. 1 to 8. */
+    lensMagnification: number;
 }
 interface GraphForceOptions {
     /** Pulls every node towards the centre. Obsidian's slider runs from 0 to 1. */
@@ -31,10 +40,12 @@ interface GraphForceOptions {
 }
 
 interface D3Config {
+    /** Drag nodes around (with the "focus" lens; the "scroll" lens drags the whole graph). */
     drag: boolean;
+    /** @deprecated Ignored: the graph is always fitted to the canvas, and the lens replaces zooming. */
     zoom: boolean;
     depth: number;
-    /** Zoom relative to fitting the whole graph in view (1 = fit). */
+    /** How spread out the graph is under the lens (1 = default). */
     scale: number;
     fontSize: number;
     removeTags: string[];

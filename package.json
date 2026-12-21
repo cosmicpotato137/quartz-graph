@@ -114,7 +114,9 @@
           "linkThickness": 1,
           "organic": true,
           "organicBlend": 1,
-          "organicGlow": 0.25
+          "organicGlow": 0.25,
+          "lens": "auto",
+          "lensMagnification": 2.5
         },
         "forces": {
           "centreForce": 0.52,
@@ -140,7 +142,9 @@
           "linkThickness": 1,
           "organic": true,
           "organicBlend": 1,
-          "organicGlow": 0.25
+          "organicGlow": 0.25,
+          "lens": "auto",
+          "lensMagnification": 2.5
         },
         "forces": {
           "centreForce": 0.52,

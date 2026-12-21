@@ -59,6 +59,8 @@ describe("mergeGraphConfig", () => {
       organic: true,
       organicBlend: 1,
       organicGlow: 0.25,
+      lens: "auto",
+      lensMagnification: 2.5,
     },
     forces: { centreForce: 0.52, repelForce: 10, linkForce: 1, linkDistance: 250 },
   };
