@@ -106,8 +106,6 @@ export interface RenderNode {
   label: LabelRect | null;
   /** True for the hovered node and its neighbours. */
   active: boolean;
-  /** Display-only offset from the physics position, in world units (see `pullNeighbours`). */
-  shift?: { x: number; y: number };
 }
 
 export interface RenderLink {
@@ -202,9 +200,7 @@ export function projectNodes(
   const base = layoutNodeScale(fit.k);
   for (const n of nodes) {
     const s = n.screen;
-    const wx = (n.sim.x ?? 0) + (n.shift?.x ?? 0);
-    const wy = (n.sim.y ?? 0) + (n.shift?.y ?? 0);
-    project(lens, wx * fit.k + fit.x, wy * fit.k + fit.y, s);
+    project(lens, (n.sim.x ?? 0) * fit.k + fit.x, (n.sim.y ?? 0) * fit.k + fit.y, s);
     s.visibility = visibility(s.scale, effect.hideScale);
     s.scale *= base;
     const range = labelRange(Math.hypot(s.x - lens.cx, s.y - lens.cy), effect.labelRadius);
@@ -223,15 +219,15 @@ export function labelScale(scale: number): number {
 /**
  * How strongly each node near screen point (x, y) pulls its links in: 1 with the point on the
  * node, easing smoothly down to 0 at `radius` pixels beyond its edge. Reads `screen`, so project
- * the nodes first. Returns `out`, holding only the nodes that pull.
+ * the nodes first. Returns `out`, keyed by the IDs of the nodes that pull.
  */
 export function pullWeights(
   nodes: RenderNode[],
   x: number,
   y: number,
   radius: number,
-  out: Map<RenderNode, number> = new Map(),
-): Map<RenderNode, number> {
+  out: Map<string, number> = new Map(),
+): Map<string, number> {
   out.clear();
   if (!(radius > 0)) return out;
   for (const n of nodes) {
@@ -239,56 +235,9 @@ export function pullWeights(
     const gap = Math.hypot(n.screen.x - x, n.screen.y - y) - n.sim.radius * n.screen.scale;
     const t = Math.max(0, gap) / radius;
     if (t >= 1) continue;
-    out.set(n, 1 - t * t * (3 - 2 * t));
+    out.set(n.sim.id, 1 - t * t * (3 - 2 * t));
   }
   return out;
-}
-
-// However many pulling nodes a neighbour has, it moves at most this fraction of the way.
-const MAX_PULL = 0.9;
-
-/**
- * Draws pulling nodes' neighbours in towards them, for display only: a neighbour moves `amount`
- * times the pulling node's weight of the way there, and a neighbour of several pulling nodes moves
- * towards all of them, at most `MAX_PULL` of the way in total. A neighbour that pulls too is held
- * back by its own weight, so the node under the lens stays put while the ones around it gather.
- * Pinned nodes stay put. Overwrites `shift` on every node; with no weights or `amount` 0 that
- * clears it.
- */
-export function pullNeighbours(
-  nodes: RenderNode[],
-  neighbours: Map<RenderNode, RenderNode[]>,
-  weights: Map<RenderNode, number>,
-  amount: number,
-) {
-  for (const n of nodes) {
-    if (n.shift) {
-      n.shift.x = 0;
-      n.shift.y = 0;
-    } else {
-      n.shift = { x: 0, y: 0 };
-    }
-  }
-  if (!(amount > 0) || weights.size === 0) return;
-  const totals = new Map<RenderNode, number>();
-  for (const [focus, weight] of weights) {
-    const t = amount * weight;
-    if (!(t > 0)) continue;
-    for (const nb of neighbours.get(focus) ?? []) {
-      if (nb === focus || nb.sim.fx != null || !nb.shift) continue;
-      const tn = t * (1 - (weights.get(nb) ?? 0));
-      if (!(tn > 0)) continue;
-      nb.shift.x += tn * ((focus.sim.x ?? 0) - (nb.sim.x ?? 0));
-      nb.shift.y += tn * ((focus.sim.y ?? 0) - (nb.sim.y ?? 0));
-      totals.set(nb, (totals.get(nb) ?? 0) + tn);
-    }
-  }
-  for (const [nb, total] of totals) {
-    if (total > MAX_PULL && nb.shift) {
-      nb.shift.x *= MAX_PULL / total;
-      nb.shift.y *= MAX_PULL / total;
-    }
-  }
 }
 
 /** Marks the hovered node, its links and its neighbours as active. */
@@ -486,16 +435,20 @@ export function buildScene(input: SceneInput, scene: Scene = createScene()): Sce
       hoveredNode = n;
       continue;
     }
+    if (hovering) {
+      // A hovered node's neighbourhood is always fully labelled, whatever the lens is doing.
+      if (n.active) {
+        pushLabel(scene, n, Math.max(labelScale(n.screen.scale), 1), 1, input.bounds);
+      }
+      continue;
+    }
     // Labels fade in as the lens makes their node bigger, and out away from the lens centre.
     const alpha =
-      textAlpha(n.screen.scale, opts.textFadeThreshold) *
-      (nodeDimmed(n) ? 0.2 : 1) *
-      n.screen.visibility *
-      n.screen.labelRange;
+      textAlpha(n.screen.scale, opts.textFadeThreshold) * n.screen.visibility * n.screen.labelRange;
     if (alpha > HIDDEN) pushLabel(scene, n, labelScale(n.screen.scale), alpha, input.bounds);
   }
   // The hovered label goes last, on top, and is always readable.
-  if (hoveredNode && hoveredNode.screen.visibility > HIDDEN) {
+  if (hoveredNode) {
     const scale = Math.max(labelScale(hoveredNode.screen.scale), 1);
     pushLabel(scene, hoveredNode, scale, 1, input.bounds);
   }

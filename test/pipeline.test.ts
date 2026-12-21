@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { mixRgb, parseRgb, type RGB } from "../src/components/scripts/color";
 import { packShelves } from "../src/components/scripts/labels";
-import { buildGraphModel, type ContentDetails } from "../src/components/scripts/layout";
+import {
+  buildGraphModel,
+  pulledLinkDistance,
+  type ContentDetails,
+} from "../src/components/scripts/layout";
 import {
   clampCentre,
   distanceOutside,
@@ -27,7 +31,6 @@ import {
   labelScale,
   layoutNodeScale,
   projectNodes,
-  pullNeighbours,
   pullWeights,
   type RenderLink,
   type RenderNode,
@@ -227,7 +230,7 @@ describe("buildScene", () => {
     expect(scene.arrows.count * ARROW_STRIDE).toBeLessThanOrEqual(d.length);
   });
 
-  it("dims nodes away from the hovered one and draws its label last at full opacity", () => {
+  it("dims unrelated nodes and labels only the hovered node and its links", () => {
     const input = setup();
     applyHover(input.nodes, input.links, "a");
     input.hoveredId = "a";
@@ -237,10 +240,31 @@ describe("buildScene", () => {
     expect(
       [n[11], n[NODE_STRIDE + 11], n[2 * NODE_STRIDE + 11]].map((v) => +v!.toFixed(2)),
     ).toEqual([1, 1, 0.2]);
+    // Only b and a have labels, with the hovered label drawn last at full opacity.
+    expect(scene.labels.count).toBe(2);
+    expect(scene.labels.data[LABEL_STRIDE + 8]).toBe(1);
     const lastLabel = (scene.labels.count - 1) * LABEL_STRIDE;
     expect(scene.labels.data[lastLabel + 8]).toBe(1);
     // Centred under a.
     expect(scene.labels.data[lastLabel]).toBeCloseTo(-20);
+  });
+
+  it("always shows connected labels at full opacity, even when lens and node fading would hide them", () => {
+    const input = setup({ focusOnHover: false, textFadeThreshold: 3 });
+    for (const n of input.nodes) {
+      n.screen.scale = 0.1;
+      n.screen.visibility = 0;
+      n.screen.labelRange = 0;
+    }
+    applyHover(input.nodes, input.links, "a");
+    input.hoveredId = "a";
+    const scene = buildScene(input);
+    expect(scene.labels.count).toBe(2);
+    expect(Array.from(scene.labels.view()).filter((_v, i) => i % LABEL_STRIDE === 8)).toEqual([
+      1, 1,
+    ]);
+    // Connected labels remain at a readable size as well as fully opaque.
+    expect(scene.labels.data[3]).toBe(12);
   });
 
   it("fades labels on shrunken nodes and drops nodes that have vanished", () => {
@@ -370,18 +394,24 @@ describe("lens", () => {
     expect(visibility(0.01, 0)).toBe(1);
   });
 
-  it("focus: below 1, draws everything towards the centre without shrinking it", () => {
+  it("focus: below 1, draws everything towards the centre and grows nodes nearest the mouse", () => {
     const l = { ...lens("focus", 10, H / 2), magnification: 0.6 };
+    const scales: number[] = [];
     for (const ux of [60, 150, 300]) {
       const p = project(l, ux, H / 2);
       expect(p.x).toBeLessThan(ux);
       expect(p.x).toBeGreaterThan(10);
-      expect(p.scale).toBe(1);
+      expect(p.scale).toBeGreaterThan(1);
+      scales.push(p.scale);
       const [bx] = unproject(l, p.x, p.y);
       expect(bx).toBeCloseTo(ux, 6);
     }
-    // The rim stays where it is.
+    expect(scales[0]!).toBeGreaterThan(scales[1]!);
+    expect(scales[1]!).toBeGreaterThan(scales[2]!);
+    expect(project(l, 10, H / 2).scale).toBeCloseTo(1 / 0.6);
+    // The rim stays where it is, with no growth at the opposite edge.
     expect(project(l, W - 10, H / 2).x).toBeCloseTo(W - 10);
+    expect(project(l, W - 10, H / 2).scale).toBeCloseTo(1);
   });
 
   it("works the focus lens from `reach` pixels outside the canvas, linearly", () => {
@@ -437,7 +467,7 @@ describe("lens", () => {
 describe("link pull", () => {
   it("grows smoothly as the lens nears a node, and is gone past the radius", () => {
     const n = renderNode("n", 0, 0, red); // radius 10 on screen
-    const at = (x: number) => pullWeights([n], x, 0, 100).get(n) ?? 0;
+    const at = (x: number) => pullWeights([n], x, 0, 100).get(n.sim.id) ?? 0;
     expect(at(0)).toBe(1);
     expect(at(10)).toBe(1); // on its edge
     expect(at(60)).toBeCloseTo(0.5);
@@ -450,86 +480,34 @@ describe("link pull", () => {
     expect(pullWeights([n], 0, 0, 0).size).toBe(0);
   });
 
-  it("draws pulling nodes' neighbours in, by their weight, and nothing else", () => {
-    const f = renderNode("f", 0, 0, red);
-    const a = renderNode("a", 100, 0, red);
-    const b = renderNode("b", 0, -40, red);
-    const far = renderNode("far", 300, 300, red);
-    const nodes = [f, a, b, far];
-    const neighbours = new Map([
-      [f, [a, b]],
-      [a, [f]],
-      [b, [f]],
-    ]);
-    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0.5);
-    expect(a.shift).toEqual({ x: -50, y: 0 });
-    expect(b.shift).toEqual({ x: 0, y: 20 });
-    expect(f.shift).toEqual({ x: 0, y: 0 });
-    expect(far.shift).toEqual({ x: 0, y: 0 });
-    pullNeighbours(nodes, neighbours, new Map([[f, 0.5]]), 0.5);
-    expect(a.shift).toEqual({ x: -25, y: 0 });
+  it("shortens physical rest lengths when either endpoint is near the lens", () => {
+    expect(pulledLinkDistance(250, 0, 1, 0)).toBe(250);
+    expect(pulledLinkDistance(250, 0.5, 1, 0)).toBe(125);
+    expect(pulledLinkDistance(250, 0.5, 0, 1)).toBe(125);
+    expect(pulledLinkDistance(250, 0.5, 0.5, 0)).toBe(187.5);
+    expect(pulledLinkDistance(250, 0.5, 0, 0)).toBe(250);
+  });
 
-    // Shifts are display only.
-    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0.5);
-    const flat: Lens = {
+  it("grows linked nodes as their shorter physical links bring them closer to the lens", () => {
+    const linked = renderNode("linked", 400, 150, red);
+    const l: Lens = {
       mode: "focus",
-      width: 1000,
-      height: 1000,
-      margin: 0,
-      cx: 0,
-      cy: 0,
-      magnification: 1,
+      width: 400,
+      height: 300,
+      margin: 10,
+      cx: 200,
+      cy: 150,
+      magnification: 5,
     };
-    projectNodes(nodes, { k: 1, x: 0, y: 0 }, flat);
-    expect(a.screen.x).toBeCloseTo(50);
-    expect(a.sim.x).toBe(100);
+    const fit = { k: 1, x: 0, y: 0 };
+    projectNodes([linked], fit, l);
+    const originalScale = linked.screen.scale;
 
-    // A pinned node isn't moved, and no weights clears every shift.
-    a.sim.fx = 100;
-    pullNeighbours(nodes, neighbours, new Map([[f, 1]]), 0.5);
-    expect(a.shift).toEqual({ x: 0, y: 0 });
-    pullNeighbours(nodes, neighbours, new Map(), 0.5);
-    expect(b.shift).toEqual({ x: 0, y: 0 });
-  });
-
-  it("holds a pulling node back by its own weight, so the node under the lens stays put", () => {
-    const f = renderNode("f", 0, 0, red);
-    const g = renderNode("g", 100, 0, red);
-    const neighbours = new Map([
-      [f, [g]],
-      [g, [f]],
-    ]);
-    pullNeighbours(
-      [f, g],
-      neighbours,
-      new Map([
-        [f, 1],
-        [g, 0.4],
-      ]),
-      0.5,
-    );
-    expect(f.shift).toEqual({ x: 0, y: 0 });
-    expect(g.shift!.x).toBeCloseTo(-30); // 0.5 * 1 * (1 - 0.4) of the way
-  });
-
-  it("caps a node pulled from several sides at 0.9 of the way in total", () => {
-    const p = renderNode("p", 0, 0, red);
-    const q = renderNode("q", 0, 0, red);
-    const nb = renderNode("nb", 100, 0, red);
-    const neighbours = new Map([
-      [p, [nb]],
-      [q, [nb]],
-    ]);
-    pullNeighbours(
-      [p, q, nb],
-      neighbours,
-      new Map([
-        [p, 1],
-        [q, 1],
-      ]),
-      0.9,
-    );
-    expect(nb.shift!.x).toBeCloseTo(-90);
+    linked.sim.x = 200 + pulledLinkDistance(200, 0.5, 1, 0);
+    projectNodes([linked], fit, l);
+    expect(linked.sim.x).toBe(300);
+    expect(linked.screen.x).toBeLessThan(400);
+    expect(linked.screen.scale).toBeGreaterThan(originalScale);
   });
 });
 

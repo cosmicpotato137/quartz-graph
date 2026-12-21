@@ -8,7 +8,7 @@ import {
 } from "@quartz-community/utils";
 import { parseRgb } from "./color";
 import { buildLabelAtlas } from "./labels";
-import { buildGraphModel, createSimulation } from "./layout";
+import { buildGraphModel, createSimulation, pulledLinkDistance } from "./layout";
 import {
   clamp,
   defaultDisplayOptions,
@@ -28,7 +28,6 @@ import {
   labelScale,
   layoutNodeScale,
   projectNodes,
-  pullNeighbours,
   pullWeights,
 } from "./scene";
 
@@ -225,14 +224,19 @@ import {
       });
       var nodes = model.nodes;
 
+      var baseLinkDistance = Math.max(
+        0,
+        numberOr(forces.linkDistance, defaultForceOptions.linkDistance),
+      );
       var simulation = createSimulation(d3, model, {
         centreStrength: sliderToStrength(
           numberOr(forces.centreForce, defaultForceOptions.centreForce),
         ),
         chargeStrength: repelStrength(numberOr(forces.repelForce, defaultForceOptions.repelForce)),
         linkStrength: sliderToStrength(numberOr(forces.linkForce, defaultForceOptions.linkForce)),
-        linkDistance: Math.max(0, numberOr(forces.linkDistance, defaultForceOptions.linkDistance)),
+        linkDistance: baseLinkDistance,
       });
+      var linkSpring = simulation.force("link");
       // Ticks are driven from the animation loop below, so layout and drawing share one frame.
       simulation.stop();
 
@@ -396,18 +400,9 @@ import {
       var magTarget = lensMag;
       var strength = lensMode === "focus" ? 0 : 1;
       var strengthTarget = strength;
-      // Nodes near the lens centre draw their neighbours in, more the closer the lens is to them.
-      var neighbours = new Map();
+      // Links near the lens get shorter rest lengths, more the closer the lens is to either end.
       var pullWeightMap = new Map();
-      renderLinks.forEach(function (link) {
-        if (link.source === link.target) return;
-        if (!neighbours.has(link.source)) neighbours.set(link.source, []);
-        if (!neighbours.has(link.target)) neighbours.set(link.target, []);
-        if (neighbours.get(link.source).indexOf(link.target) < 0) {
-          neighbours.get(link.source).push(link.target);
-          neighbours.get(link.target).push(link.source);
-        }
-      });
+      var linkDistancesPulled = false;
       var fit = { k: 1, x: width / 2, y: height / 2 };
       var firstFrame = true;
       // Scroll lens: the world point at the centre. Null follows the current page (or the middle of
@@ -740,8 +735,32 @@ import {
         bounds: { width: width, height: height, padding: 4 },
       };
 
-      // One loop: step the physics, place everything through the fit and the lens, then build the
-      // frame's instance buffers and draw them.
+      function updateLinkPull() {
+        pullWeightMap.clear();
+        if (linkPull > 0 && strength > 0) {
+          projectNodes(renderNodes, fit, lens, lensEffect);
+          pullWeights(renderNodes, lens.cx, lens.cy, linkPullRadius, pullWeightMap);
+        }
+
+        var active = pullWeightMap.size > 0;
+        if (active || linkDistancesPulled) {
+          // D3 caches these values when distance is set, so refresh them as the weights change.
+          // The normal link, repel, centre and collision forces then settle the shortened springs.
+          linkSpring.distance(function (link) {
+            return pulledLinkDistance(
+              baseLinkDistance,
+              linkPull * strength,
+              pullWeightMap.get(link.source.id) || 0,
+              pullWeightMap.get(link.target.id) || 0,
+            );
+          });
+        }
+        linkDistancesPulled = active;
+        if (!dragged) simulation.alphaTarget(active ? 0.05 : 0);
+      }
+
+      // One loop: update link rest lengths, step the physics, place everything through the fit and
+      // lens, then build the frame's instance buffers and draw them.
       var stopAnimation = false;
       var lastTime = performance.now();
       function animate(now) {
@@ -749,11 +768,12 @@ import {
         var dt = Math.min(Math.max((now || performance.now()) - lastTime, 0), 50);
         lastTime = now || performance.now();
 
+        if (stepView(dt)) dirty = true;
+        updateLinkPull();
         if (simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
           dirty = true;
         }
-        if (stepView(dt)) dirty = true;
         if (dragged && pointer) {
           // Re-pin every frame, so the held node sits exactly under the pointer.
           var w = screenToWorld(pointer.last[0], pointer.last[1]);
@@ -764,14 +784,6 @@ import {
 
         if (dirty) {
           dirty = false;
-          // Where nodes would be without the link pull decides how hard each one pulls.
-          pullWeightMap.clear();
-          pullNeighbours(renderNodes, neighbours, pullWeightMap, 0);
-          if (linkPull > 0 && strength > 0) {
-            projectNodes(renderNodes, fit, lens, lensEffect);
-            pullWeights(renderNodes, lens.cx, lens.cy, linkPullRadius, pullWeightMap);
-            pullNeighbours(renderNodes, neighbours, pullWeightMap, linkPull * strength);
-          }
           projectNodes(renderNodes, fit, lens, lensEffect);
           sceneInput.hoveredId = hoveredNodeId;
           buildScene(sceneInput, scene);

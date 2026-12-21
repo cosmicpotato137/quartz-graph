@@ -172,6 +172,16 @@ export interface SimulationForces {
   linkDistance: number;
 }
 
+/** Shortens a link's rest length around the pointer without bypassing the other physics forces. */
+export function pulledLinkDistance(
+  baseDistance: number,
+  pull: number,
+  sourceWeight: number,
+  targetWeight: number,
+): number {
+  return baseDistance * (1 - pull * Math.max(sourceWeight, targetWeight));
+}
+
 /**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.

@@ -111,7 +111,7 @@ interface D3Config {
     lensReach: number;
     /** How strongly nodes move towards a mouse approaching from outside (0 to 0.9) */
     lensPull: number;
-    /** How far a node under the lens draws its linked nodes in (0 to 0.9) */
+    /** How much links near the lens shorten, rebalancing against the other forces (0 to 0.9) */
     lensLinkPull: number;
     /** Pixels from a node at which the lens starts making it pull its links in */
     lensLinkPullRadius: number;
@@ -176,11 +176,12 @@ bigger or smaller. On a dense graph that can make the membrane spongy; lower `or
 There is no zooming or panning. The whole graph is always fitted inside the canvas, and a radial lens decides how big
 each node is drawn, in the spirit of M. C. Escher's _Circle Limit_ prints: nodes are largest at the lens centre and
 shrink towards the rim, which they never cross. Nodes squeezed small enough near the rim fade away, and nodes near the
-lens centre draw the nodes they link to in around themselves, more the closer the lens comes.
+lens centre shorten the rest length of their links, more the closer the lens comes. Repulsion, centering and collision
+forces rebalance the layout around those shorter links, and linked nodes grow as they move into the lens.
 
 - **`focus`** (default with a mouse) - as the mouse comes within `lensReach` pixels of the graph, the nodes drift
-  towards it, more the closer it gets. Once it's inside, the lens follows the pointer: the nodes under it grow and
-  spread apart while the rest compress towards the edges. Nodes can still be dragged.
+  towards it and those nearest the mouse grow, more the closer it gets. Once it's inside, the lens follows the pointer:
+  the nodes under it grow and spread apart while the rest compress towards the edges. Nodes can still be dragged.
 - **`scroll`** (default on touch screens) - the lens stays at the centre, starting on the current page. Dragging moves
   the graph underneath it, with momentum, like the Apple Watch app grid: nodes are large in the middle, shrink towards
   the edges, and fade out once they're too small. Tap a node to open it.
@@ -192,18 +193,18 @@ opens as a square, so the lens has as much room in every direction.
 
 All of these go under `display`, separately for `localGraph` and `globalGraph`.
 
-| Setting              | Default  | What it does                                                                                                                                                                                                                                                                                                                                       |
-| -------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lens`               | `"auto"` | `"focus"`, `"scroll"`, or `"auto"` to pick by device.                                                                                                                                                                                                                                                                                              |
-| `lensMagnification`  | `5`      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                                                                                   |
-| `lensReach`          | `50`     | `focus` only. How many pixels outside the graph the mouse starts drawing nodes towards itself. The pull grows linearly from nothing at this distance to `lensPull` at the graph's edge. Inside, the lens magnifies instead, easing over without a jump. 0 turns the pull off.                                                                      |
-| `lensPull`           | `0.4`    | `focus` only. How strongly nodes move towards a mouse approaching from outside, 0 to 0.9. The lens runs in reverse: space contracts towards the point on the edge nearest the mouse, so nodes in the middle of the graph move furthest.                                                                                                            |
-| `lensLinkPull`       | `0.5`    | How far a node under the lens draws its linked nodes in, as a fraction of the way to it, 0 to 0.9. Every node near the lens pulls, more the closer the lens is, so the effect grows as you move towards a node and fades as you move away; the node under the lens itself stays put. It only changes what's drawn, not the layout. 0 turns it off. |
-| `lensLinkPullRadius` | `100`    | How close, in pixels from a node's edge, the lens centre has to come before the node starts pulling. The pull eases up from nothing at this distance to full on the node. Larger values make the effect start earlier and blend between more nodes.                                                                                                |
-| `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                        |
-| `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                 |
-| `lensLabelRadius`    | `160`    | Labels are shown within this many pixels of the lens centre and fade out by 1.5 times that, so only the area you're looking at is labelled. In `focus` mode this follows the lens strength, so with the mouse away every label is back. 0 shows every label.                                                                                       |
-| `lensSmoothing`      | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                              |
+| Setting              | Default  | What it does                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lens`               | `"auto"` | `"focus"`, `"scroll"`, or `"auto"` to pick by device.                                                                                                                                                                                                                                                                                                                                    |
+| `lensMagnification`  | `5`      | How much bigger nodes are at the lens centre than in the plain layout, 1 to 16. Higher is a stronger zoom: the area under the lens spreads out more and the rest is squeezed harder against the rim. At 1 the lens does nothing.                                                                                                                                                         |
+| `lensReach`          | `50`     | `focus` only. How many pixels outside the graph the mouse starts drawing nodes towards itself. The pull grows linearly from nothing at this distance to `lensPull` at the graph's edge. Inside, the lens magnifies instead, easing over without a jump. 0 turns the pull off.                                                                                                            |
+| `lensPull`           | `0.4`    | `focus` only. How strongly nodes move towards a mouse approaching from outside, 0 to 0.9. The lens runs in reverse: space contracts towards the point on the edge nearest the mouse, so nodes in the middle of the graph move furthest. Nodes grow by the inverse of the centre contraction nearest the mouse, easing back to normal size at the far rim.                                |
+| `lensLinkPull`       | `0.5`    | How much links near the lens shorten their rest length, as a fraction of their normal length, 0 to 0.9. Every node near the lens shortens its links, more the closer the lens is. The D3 simulation keeps running gently while the pull is active, so link springs, repulsion, centering and collision forces all balance. Linked nodes grow as they move into the lens. 0 turns it off. |
+| `lensLinkPullRadius` | `100`    | How close, in pixels from a node's edge, the lens centre has to come before the node starts pulling. The pull eases up from nothing at this distance to full on the node. Larger values make the effect start earlier and blend between more nodes.                                                                                                                                      |
+| `lensInset`          | `24`     | Pixels between the canvas edge and the box nodes are confined to. Raise it if node edges still touch the border. Labels are also kept inside the canvas: they slide in from the sides and move above nodes near the bottom.                                                                                                                                                              |
+| `lensHideScale`      | `0.9`    | When the lens shrinks a node below this fraction of its plain size it starts to fade, and it's gone at two thirds of it (0.6 by default). Higher hides more of the rim; 0 never hides nodes. Hiding grows with `lensMagnification`, since a stronger lens squeezes the rim harder.                                                                                                       |
+| `lensLabelRadius`    | `160`    | Labels are shown within this many pixels of the lens centre and fade out by 1.5 times that, so only the area you're looking at is labelled. In `focus` mode this follows the lens strength, so with the mouse away every label is back. 0 shows every label.                                                                                                                             |
+| `lensSmoothing`      | `0.7`    | `focus` only. How gently the lens follows the mouse and fades in and out: 0 snaps to it, 0.95 drifts slowly after it.                                                                                                                                                                                                                                                                    |
 
 These existing settings also change how the lens looks:
 
@@ -211,7 +212,8 @@ These existing settings also change how the lens looks:
 - `nodeSize` sets the plain node size that the lens magnifies or shrinks.
 - `textFadeThreshold` and `fontSize` decide when labels fade in as their node grows, and how big they are. Labels grow
   with their node up to its plain size, then more slowly (by the square root), so text stays readable at high
-  magnification.
+  magnification. On hover, the hovered node and its direct neighbours always have full-opacity labels; every other label
+  fades out, regardless of `focusOnHover`.
 - `organicBlend` sets the membrane's smoothing, a fixed number of pixels; lower it if a squeezed rim looks spongy.
 
 ```yaml title="quartz.config.yaml"

@@ -11,6 +11,7 @@
 //   follows the mouse; the layout is fitted to the canvas, so the rim stays put while the area
 //   under the pointer is magnified m times. With m below 1 the same map runs in reverse: space is
 //   drawn in towards the centre, which pulls the graph towards a mouse approaching from outside.
+//   Nodes grow by the inverse of the centre contraction, easing back to normal size at the far rim.
 // - "scroll" (touch): f(x) = tanh(m x) for any x, around the canvas centre. The layout is bigger
 //   than the canvas and is dragged underneath the lens; the whole plane squeezes into the canvas,
 //   and nodes far from the centre shrink until they vanish, like the Apple Watch app grid.
@@ -76,7 +77,7 @@ export function project(
   if (r < 1e-9) {
     out.x = lens.cx;
     out.y = lens.cy;
-    out.scale = Math.max(m, 1);
+    out.scale = m < 1 ? 1 / m : m;
     return out;
   }
   const nx = dx / r;
@@ -96,8 +97,9 @@ export function project(
   }
   out.x = lens.cx + nx * f * b;
   out.y = lens.cy + ny * f * b;
-  // A contracting lens only moves nodes: shrinking them as they gather would hide the pull.
-  out.scale = m < 1 ? 1 : Math.sqrt(fPrime * (f / x));
+  // Contracting space gathers nodes around the pointer. Grow from 1/m at the centre to 1 at the
+  // far rim, so the outside-pointer effect never shrinks nodes.
+  out.scale = m < 1 ? Math.pow(m, x - 1) : Math.sqrt(fPrime * (f / x));
   return out;
 }
 

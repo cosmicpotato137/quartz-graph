@@ -36,12 +36,12 @@ export interface GraphDisplayOptions {
   lensReach: number;
   /**
    * Focus lens: how strongly nodes are drawn towards a mouse approaching from outside, 0 to 0.9.
-   * 0 leaves them still until the mouse enters.
+   * Nodes nearest the mouse grow as space contracts. 0 leaves them still until the mouse enters.
    */
   lensPull: number;
   /**
-   * How far a node under the lens draws its linked nodes in towards itself, as a fraction of the
-   * way, 0 to 0.9. Display only: the layout itself doesn't change.
+   * How much a link near the lens shortens its rest length, as a fraction of its normal length,
+   * 0 to 0.9. The force simulation balances the shorter links against all the other forces.
    */
   lensLinkPull: number;
   /**
