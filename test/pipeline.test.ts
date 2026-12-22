@@ -3,9 +3,12 @@ import { mixRgb, parseRgb, type RGB } from "../src/components/scripts/color";
 import { packShelves } from "../src/components/scripts/labels";
 import {
   buildGraphModel,
+  focusGroups,
+  groupedLinkStrengths,
+  partitionedForce,
   pulledLinkDistance,
-  repelFromFocus,
   type ContentDetails,
+  type GraphLink,
   type GraphNode,
 } from "../src/components/scripts/layout";
 import {
@@ -533,53 +536,64 @@ describe("link pull", () => {
   });
 });
 
-describe("hover focus repulsion", () => {
-  function node(id: string, x: number, y = 0): GraphNode {
-    return { id, text: id, tags: [], external: false, tag: false, radius: 10, x, y, vx: 0, vy: 0 };
+describe("hover isolation", () => {
+  function node(id: string): GraphNode {
+    return { id, text: id, tags: [], external: false, tag: false, radius: 10, x: 0, y: 0 };
   }
+  const [h, n1, n2, r1, r2] = ["h", "n1", "n2", "r1", "r2"].map(node) as GraphNode[];
+  const nodes = [h!, n1!, n2!, r1!, r2!];
+  const link = (source: GraphNode, target: GraphNode): GraphLink => ({ source, target });
+  // h links to n1 and n2; n1 also links to r1 (a link out of the neighbourhood); r1 links to r2.
+  const links = [link(h!, n1!), link(h!, n2!), link(n1!, r1!), link(r1!, r2!)];
+  const focus = new Set(["h", "n1", "n2"]);
 
-  it("repels unrelated nodes from the nearest focused node, without moving the focus group", () => {
-    const a = node("a", 0);
-    const b = node("b", 100);
-    const nearB = node("near-b", 90);
-    const left = node("left", -50);
-    const far = node("far", 1000);
-    const nodes = [a, b, nearB, left, far];
-    repelFromFocus(nodes, new Set(["a", "b"]), 2, 300, 0.5);
-
-    // near-b is left of b, so b pushes it left even though a would push it right.
-    expect(nearB.vx).toBeLessThan(0);
-    expect(left.vx).toBeLessThan(0);
-    expect(far.vx).toBe(0);
-    expect(a.vx).toBe(0);
-    expect(b.vx).toBe(0);
-    expect(nodes.every((n) => n.vy === 0)).toBe(true);
+  it("splits the hovered neighbourhood from the rest, or keeps one group", () => {
+    expect(focusGroups(nodes, focus).map((g) => g.map((n) => n.id))).toEqual([
+      ["h", "n1", "n2"],
+      ["r1", "r2"],
+    ]);
+    expect(focusGroups(nodes, new Set())).toEqual([nodes]);
+    expect(focusGroups([h!, n1!], new Set(["h", "n1"]))).toEqual([[h, n1]]);
   });
 
-  it("uses a distance falloff and deterministically separates coincident nodes", () => {
-    const focus = node("focus", 0);
-    const near = node("near", 50);
-    const far = node("far", 150);
-    const nodes = [focus, near, far];
-    repelFromFocus(nodes, new Set(["focus"]), 2, 300, 0.5);
-    expect(near.vx!).toBeGreaterThan(far.vx!);
-    expect(far.vx!).toBeGreaterThan(0);
-
-    const coincident = node("coincident", 0);
-    repelFromFocus([focus, coincident], new Set(["focus"]), 2, 300, 0.5);
-    expect(Number.isFinite(coincident.vx)).toBe(true);
-    expect(Number.isFinite(coincident.vy)).toBe(true);
-    expect(Math.hypot(coincident.vx!, coincident.vy!)).toBeGreaterThan(0);
+  it("matches d3's degree-based link strength when nothing is hovered", () => {
+    // Degrees: h 2, n1 2, n2 1, r1 2, r2 1.
+    expect(groupedLinkStrengths(links, new Set(), 1)).toEqual([1 / 2, 1, 1 / 2, 1]);
+    expect(groupedLinkStrengths(links, new Set(), 0.5)).toEqual([1 / 4, 1 / 2, 1 / 4, 1 / 2]);
   });
 
-  it("does nothing without a focus group, strength, or reach", () => {
-    const focus = node("focus", 0);
-    const other = node("other", 50);
-    repelFromFocus([focus, other], new Set(), 2, 300, 0.5);
-    repelFromFocus([focus, other], new Set(["focus"]), 0, 300, 0.5);
-    repelFromFocus([focus, other], new Set(["focus"]), 2, 0, 0.5);
-    expect(other.vx).toBe(0);
-    expect(other.vy).toBe(0);
+  it("drops springs between the groups, and counts degrees within each group", () => {
+    // n1-r1 crosses the groups. Without it n1 and r1 each have one link left, so h-n1 and r1-r2
+    // get the full strength of their least-connected end.
+    expect(groupedLinkStrengths(links, focus, 1)).toEqual([1, 1, 0, 1]);
+  });
+
+  it("runs a pairwise force separately inside each group", () => {
+    const calls: string[][] = [];
+    const force = partitionedForce(() => {
+      let mine: GraphNode[] = [];
+      const part = () => calls.push(mine.map((n) => n.id));
+      part.initialize = (group: GraphNode[]) => {
+        mine = group;
+      };
+      return part;
+    });
+    force.initialize!(nodes, Math.random);
+    force(1);
+    expect(calls).toEqual([["h", "n1", "n2", "r1", "r2"]]);
+
+    calls.length = 0;
+    force.setGroups(focusGroups(nodes, focus));
+    force(1);
+    expect(calls).toEqual([
+      ["h", "n1", "n2"],
+      ["r1", "r2"],
+    ]);
+
+    calls.length = 0;
+    force.setGroups(null);
+    force(1);
+    expect(calls).toEqual([["h", "n1", "n2", "r1", "r2"]]);
   });
 });
 

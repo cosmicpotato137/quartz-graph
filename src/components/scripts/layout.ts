@@ -183,68 +183,129 @@ export function pulledLinkDistance(
 }
 
 /**
- * Pushes unrelated nodes away from the nearest node in the hovered neighbourhood. Using only the
- * nearest focus node keeps a high-degree hover from producing an unbounded pile-up of forces.
+ * The groups the physics runs in: while a node is hovered, its neighbourhood (`focusIds`, the
+ * hovered node and its direct neighbours) and everything else; otherwise every node together.
+ * Empty groups are dropped.
  */
-export function repelFromFocus(
-  nodes: GraphNode[],
+export function focusGroups(nodes: GraphNode[], focusIds: Set<string>): GraphNode[][] {
+  if (focusIds.size === 0) return [nodes];
+  const focus: GraphNode[] = [];
+  const rest: GraphNode[] = [];
+  for (const node of nodes) (focusIds.has(node.id) ? focus : rest).push(node);
+  return [focus, rest].filter((group) => group.length > 0);
+}
+
+/**
+ * Spring strength for each link. Like d3's default, a link is weaker the more links its busier
+ * end has (1 / the smaller degree), scaled by `linkStrength`. While a node is hovered, links
+ * between its neighbourhood and the rest get no spring, and degrees count only the links that
+ * still have one, so each group settles as if the other weren't there.
+ */
+export function groupedLinkStrengths(
+  links: GraphLink[],
   focusIds: Set<string>,
-  strength: number,
-  reach: number,
-  alpha: number,
-): void {
-  if (focusIds.size === 0 || !(strength > 0) || !(reach > 0)) return;
-  const focus = nodes.filter((node) => focusIds.has(node.id));
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i]!;
-    if (focusIds.has(node.id)) continue;
-    const x = node.x ?? 0;
-    const y = node.y ?? 0;
-    let nearest: GraphNode | undefined;
-    let nearestDistance = Infinity;
-    let dx = 0;
-    let dy = 0;
-    for (const f of focus) {
-      const fx = x - (f.x ?? 0);
-      const fy = y - (f.y ?? 0);
-      const distance = Math.hypot(fx, fy);
-      if (distance < nearestDistance) {
-        nearest = f;
-        nearestDistance = distance;
-        dx = fx;
-        dy = fy;
-      }
-    }
-    if (!nearest || nearestDistance >= reach) continue;
-    if (nearestDistance < 1e-6) {
-      // Deterministically separate coincident nodes without introducing random movement.
-      dx = Math.cos(i + 1);
-      dy = Math.sin(i + 1);
-      nearestDistance = 1;
-    }
-    const force = strength * alpha * (1 - Math.min(nearestDistance / reach, 1));
-    node.vx = (node.vx ?? 0) + (dx / nearestDistance) * force;
-    node.vy = (node.vy ?? 0) + (dy / nearestDistance) * force;
+  linkStrength: number,
+): number[] {
+  const active = links.map(
+    (l) => focusIds.size === 0 || focusIds.has(l.source.id) === focusIds.has(l.target.id),
+  );
+  const degree = new Map<string, number>();
+  links.forEach((l, i) => {
+    if (!active[i]) return;
+    degree.set(l.source.id, (degree.get(l.source.id) ?? 0) + 1);
+    degree.set(l.target.id, (degree.get(l.target.id) ?? 0) + 1);
+  });
+  return links.map((l, i) =>
+    active[i]
+      ? linkStrength / Math.min(degree.get(l.source.id) ?? 1, degree.get(l.target.id) ?? 1)
+      : 0,
+  );
+}
+
+/** A d3 force: called each tick, and handed the simulation's nodes when it is added. */
+interface Force {
+  (alpha: number): void;
+  initialize?: (nodes: GraphNode[], random: () => number) => void;
+}
+
+/** A pairwise d3 force that only acts between nodes in the same group. */
+export interface PartitionedForce extends Force {
+  setGroups(groups: GraphNode[][] | null): void;
+}
+
+/**
+ * Runs a separate copy of a pairwise force (repulsion, collision) inside each group, so nodes in
+ * different groups never act on each other. With no groups set, one copy covers every node.
+ */
+export function partitionedForce(make: () => Force): PartitionedForce {
+  let all: GraphNode[] = [];
+  let groups: GraphNode[][] | null = null;
+  let random: () => number = Math.random;
+  let parts: Force[] = [];
+
+  function rebuild() {
+    parts = (groups ?? [all])
+      .filter((group) => group.length > 0)
+      .map((group) => {
+        const part = make();
+        part.initialize?.(group, random);
+        return part;
+      });
   }
+
+  const force = ((alpha: number) => {
+    for (const part of parts) part(alpha);
+  }) as PartitionedForce;
+  force.initialize = (nodes, rand) => {
+    all = nodes;
+    if (rand) random = rand;
+    rebuild();
+  };
+  force.setGroups = (next) => {
+    groups = next;
+    rebuild();
+  };
+  return force;
 }
 
 /**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.
+ *
+ * `simulation.isolate(focusIds)` splits the physics while a node is hovered: repulsion, collision
+ * and link springs then act only within the hovered neighbourhood and only within the rest, never
+ * between the two. The pull towards the centre acts on every node on its own, so it stays. An
+ * empty set joins everything back together.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
-  const linkSpring = d3.forceLink(model.links).distance(forces.linkDistance);
-  const defaultLinkStrength = linkSpring.strength();
-  linkSpring.strength((l: GraphLink, i: number, all: GraphLink[]) => {
-    return forces.linkStrength * defaultLinkStrength(l, i, all);
-  });
+  let strengths = groupedLinkStrengths(model.links, new Set(), forces.linkStrength);
+  const linkSpring = d3
+    .forceLink(model.links)
+    .distance(forces.linkDistance)
+    .strength((_link: GraphLink, i: number) => strengths[i]);
+  const charge = partitionedForce(() =>
+    d3.forceManyBody().strength(forces.chargeStrength).distanceMin(30),
+  );
+  const collide = partitionedForce(() =>
+    d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
+  );
 
-  return d3
+  const simulation = d3
     .forceSimulation(model.nodes)
-    .force("charge", d3.forceManyBody().strength(forces.chargeStrength).distanceMin(30))
+    .force("charge", charge)
     .force("x", d3.forceX(0).strength(forces.centreStrength))
     .force("y", d3.forceY(0).strength(forces.centreStrength))
     .force("link", linkSpring)
-    .force("collide", d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5));
+    .force("collide", collide);
+
+  simulation.isolate = (focusIds: Set<string>) => {
+    const groups = focusIds.size > 0 ? focusGroups(model.nodes, focusIds) : null;
+    charge.setGroups(groups);
+    collide.setGroups(groups);
+    strengths = groupedLinkStrengths(model.links, focusIds, forces.linkStrength);
+    // d3 caches link strengths when they're set, so hand it the new ones.
+    linkSpring.strength((_link: GraphLink, i: number) => strengths[i]);
+  };
+  return simulation;
 }

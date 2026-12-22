@@ -8,7 +8,7 @@ import {
 } from "@quartz-community/utils";
 import { parseRgb } from "./color";
 import { buildLabelAtlas } from "./labels";
-import { buildGraphModel, createSimulation, pulledLinkDistance, repelFromFocus } from "./layout";
+import { buildGraphModel, createSimulation, pulledLinkDistance } from "./layout";
 import {
   clamp,
   defaultDisplayOptions,
@@ -377,8 +377,6 @@ import {
       );
       // Hover is deliberately much stronger than merely passing close to a node.
       var hoverLinkPull = Math.min(0.9, linkPull * 1.8);
-      var focusRepelStrength = clamp(-chargeStrength / 80, 6, 24);
-      var focusRepelReach = Math.max(200, baseLinkDistance * 3);
       var lensInset = clamp(
         numberOr(display.lensInset, defaultDisplayOptions.lensInset),
         0,
@@ -637,10 +635,9 @@ import {
       var dragged = null;
       // Hover pinning is separate from dragging so leaving hover never releases a held node.
       var hoverPinned = null;
+      // The hovered node and its direct neighbours. While it has any, they are simulated only
+      // against each other, and the rest only against the rest.
       var hoverFocusIds = new Set();
-      simulation.force("hoverRepel", function (alpha) {
-        repelFromFocus(nodes, hoverFocusIds, focusRepelStrength, focusRepelReach, alpha);
-      });
       renderer.onRestored = function () {
         dirty = true;
       };
@@ -674,6 +671,7 @@ import {
         for (var i = 0; i < renderNodes.length; i++) {
           if (renderNodes[i].active) hoverFocusIds.add(renderNodes[i].sim.id);
         }
+        simulation.isolate(hoverFocusIds);
         simulation.alpha(Math.max(simulation.alpha(), 0.2));
         if (!dragged) simulation.alphaTarget(newHoveredId !== null ? 0.18 : 0);
         pullStale = true;
