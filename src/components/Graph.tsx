@@ -28,9 +28,26 @@ export interface D3Config {
   fontSize: number;
   removeTags: string[];
   showTags: boolean;
+  /**
+   * Show a button on the graph that hides tag nodes and recomputes the graph without them. The
+   * choice is shared by every graph on the site and remembered between visits. Ignored when
+   * `showTags` is off.
+   */
+  tagToggle: boolean;
   /** Show a node for each external (http/https) link. */
   showExternalLinks: boolean;
   focusOnHover?: boolean;
+  /**
+   * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
+   * Defaults to the full width of the sidebar for the local graph, and `min(80vw, 80vh)` (a
+   * square) for the global graph.
+   */
+  width?: number | string;
+  /**
+   * Height of the graph canvas: a number of pixels or any CSS length. Defaults to 250px for the
+   * local graph, and the same as the width (a square) for the global graph.
+   */
+  height?: number | string;
   display: GraphDisplayOptions;
   forces: GraphForceOptions;
 }
@@ -53,6 +70,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     scale: 1,
     fontSize: 0.6,
     showTags: true,
+    tagToggle: true,
     showExternalLinks: true,
     removeTags: [],
     focusOnHover: false,
@@ -66,6 +84,7 @@ const defaultOptions: { localGraph: D3Config; globalGraph: D3Config } = {
     scale: 1,
     fontSize: 0.6,
     showTags: true,
+    tagToggle: true,
     showExternalLinks: true,
     removeTags: [],
     focusOnHover: true,
@@ -83,6 +102,30 @@ export function mergeGraphConfig(defaults: D3Config, overrides?: PartialD3Config
   };
 }
 
+/** A CSS length for a size option: numbers are pixels; empty or invalid values give undefined. */
+export function cssLength(value: unknown): string | undefined {
+  if (typeof value === "number")
+    return Number.isFinite(value) && value > 0 ? value + "px" : undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    // A bare number in a string is taken as pixels too; anything that could break out of the
+    // declaration is dropped.
+    if (/^\d+(\.\d+)?$/.test(trimmed)) return trimmed + "px";
+    if (trimmed && !/[;{}<>"]/.test(trimmed)) return trimmed;
+  }
+  return undefined;
+}
+
+/** Inline style for a graph box from the `width` and `height` options, or undefined for neither. */
+export function sizeStyle(config: Pick<D3Config, "width" | "height">): string | undefined {
+  const declarations: string[] = [];
+  const width = cssLength(config.width);
+  const height = cssLength(config.height);
+  if (width) declarations.push("width: " + width);
+  if (height) declarations.push("height: " + height);
+  return declarations.length > 0 ? declarations.join("; ") : undefined;
+}
+
 export default ((userOpts?: Partial<GraphOptions>) => {
   const Graph: QuartzComponent = ({ displayClass, cfg }: QuartzComponentProps) => {
     const localGraph = mergeGraphConfig(defaultOptions.localGraph, userOpts?.localGraph);
@@ -91,7 +134,7 @@ export default ((userOpts?: Partial<GraphOptions>) => {
     return (
       <div class={classNames(displayClass, "graph")}>
         <h3>{i18n(cfg.locale ?? "en-US").components.graph.title}</h3>
-        <div class="graph-outer">
+        <div class="graph-outer" style={sizeStyle(localGraph)}>
           <div class="graph-container" data-cfg={JSON.stringify(localGraph)}></div>
           <button class="global-graph-icon" aria-label="Global Graph">
             <svg
@@ -121,7 +164,11 @@ export default ((userOpts?: Partial<GraphOptions>) => {
           </button>
         </div>
         <div class="global-graph-outer">
-          <div class="global-graph-container" data-cfg={JSON.stringify(globalGraph)}></div>
+          <div
+            class="global-graph-container"
+            style={sizeStyle(globalGraph)}
+            data-cfg={JSON.stringify(globalGraph)}
+          ></div>
         </div>
       </div>
     );

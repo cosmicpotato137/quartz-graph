@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import Graph, { mergeGraphConfig, type D3Config } from "../src/components/Graph";
+import Graph, {
+  cssLength,
+  mergeGraphConfig,
+  sizeStyle,
+  type D3Config,
+} from "../src/components/Graph";
 
 describe("Graph Component", () => {
   it("should create a Graph component with default options", () => {
@@ -50,6 +55,7 @@ describe("mergeGraphConfig", () => {
     fontSize: 0.6,
     removeTags: [],
     showTags: true,
+    tagToggle: true,
     showExternalLinks: true,
     display: {
       arrows: false,
@@ -87,5 +93,60 @@ describe("mergeGraphConfig", () => {
 
   it("returns the defaults when there are no overrides", () => {
     expect(mergeGraphConfig(defaults)).toEqual(defaults);
+  });
+});
+
+describe("canvas size options", () => {
+  it("reads numbers and bare numeric strings as pixels, and passes CSS lengths through", () => {
+    expect(cssLength(400)).toBe("400px");
+    expect(cssLength("320")).toBe("320px");
+    expect(cssLength(" 90vw ")).toBe("90vw");
+    expect(cssLength("min(80vw, 600px)")).toBe("min(80vw, 600px)");
+  });
+
+  it("ignores empty, non-positive and unsafe values", () => {
+    expect(cssLength(undefined)).toBeUndefined();
+    expect(cssLength("")).toBeUndefined();
+    expect(cssLength(0)).toBeUndefined();
+    expect(cssLength(-5)).toBeUndefined();
+    expect(cssLength(Number.NaN)).toBeUndefined();
+    expect(cssLength("10px; color: red")).toBeUndefined();
+    expect(cssLength('1px" onload="x')).toBeUndefined();
+  });
+
+  it("builds an inline style only for the sizes that are set", () => {
+    expect(sizeStyle({})).toBeUndefined();
+    expect(sizeStyle({ height: 400 })).toBe("height: 400px");
+    expect(sizeStyle({ width: "90vw", height: "85vh" })).toBe("width: 90vw; height: 85vh");
+  });
+
+  it("sizes the local graph box and the global graph container", () => {
+    type VNode = { props: { class?: string; style?: string; children?: unknown } };
+    const find = (node: unknown, cls: string): VNode | undefined => {
+      if (!node || typeof node !== "object") return undefined;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = find(child, cls);
+          if (found) return found;
+        }
+        return undefined;
+      }
+      const vnode = node as VNode;
+      if (vnode.props?.class?.split(" ").includes(cls)) return vnode;
+      return find(vnode.props?.children, cls);
+    };
+    const render = (opts: Parameters<typeof Graph>[0]) =>
+      (Graph(opts) as unknown as (props: object) => unknown)({ displayClass: "", cfg: {} });
+
+    const sized = render({
+      localGraph: { height: 400 },
+      globalGraph: { width: "90vw", height: "85vh" },
+    });
+    expect(find(sized, "graph-outer")!.props.style).toBe("height: 400px");
+    expect(find(sized, "global-graph-container")!.props.style).toBe("width: 90vw; height: 85vh");
+
+    const plain = render({});
+    expect(find(plain, "graph-outer")!.props.style).toBeUndefined();
+    expect(find(plain, "global-graph-container")!.props.style).toBeUndefined();
   });
 });

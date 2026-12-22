@@ -98,6 +98,62 @@ import {
 
     var localStorageKey = "graph-visited";
 
+    // The "hide tags" toggle is shared by every graph on the site and remembered between visits.
+    var hideTagsStorageKey = "graph-hide-tags";
+    var hideTagsState = false;
+    try {
+      hideTagsState = localStorage.getItem(hideTagsStorageKey) === "true";
+    } catch (err) {
+      // Storage can be unavailable (e.g. private mode): the toggle then lasts until the next load.
+    }
+
+    function tagsHidden() {
+      return hideTagsState;
+    }
+
+    function setHideTags(hide) {
+      hideTagsState = hide;
+      try {
+        localStorage.setItem(hideTagsStorageKey, hide ? "true" : "false");
+      } catch (err) {
+        // See above.
+      }
+    }
+
+    // Recompute every graph on the page, e.g. after the tag toggle changes what they contain.
+    function rerenderAll() {
+      renderLocal();
+      if (anyGlobalGraphActive()) {
+        showGlobalGraph();
+      }
+    }
+
+    var tagIconSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>' +
+      '<line x1="7" y1="7" x2="7.01" y2="7"/>' +
+      '<line class="graph-tags-toggle-slash" x1="3" y1="21" x2="21" y2="3"/></svg>';
+
+    function addTagToggle(graph, hidden) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "graph-tags-toggle";
+      button.innerHTML = tagIconSvg;
+      button.setAttribute("aria-pressed", hidden ? "true" : "false");
+      // A toggle button keeps one label; aria-pressed says whether tags are currently hidden.
+      button.setAttribute("aria-label", "Hide tags");
+      button.title = hidden ? "Show tags" : "Hide tags";
+      button.addEventListener("click", function (e) {
+        // Re-rendering detaches this button, so the document click handler would no longer see the
+        // click as inside the global graph and would close it.
+        e.stopPropagation();
+        setHideTags(!tagsHidden());
+        rerenderAll();
+      });
+      graph.appendChild(button);
+    }
+
     // Written by the GraphExternalLinks emitter. Fetched once, and only if a graph shows them.
     var externalLinksData = null;
     function getExternalLinks() {
@@ -211,6 +267,9 @@ import {
         return function () {};
       }
 
+      var canToggleTags = !!config.showTags && config.tagToggle !== false;
+      var hideTags = canToggleTags && tagsHidden();
+
       var externalRaw = {};
       if (config.showExternalLinks !== false) {
         externalRaw = (await getExternalLinks()) || {};
@@ -222,7 +281,7 @@ import {
         externalLinks: externalRaw,
         slug: slug,
         depth: config.depth,
-        showTags: config.showTags,
+        showTags: config.showTags && !hideTags,
         removeTags: config.removeTags || [],
         nodeSize: Math.max(0, numberOr(display.nodeSize, defaultDisplayOptions.nodeSize)),
       });
@@ -270,7 +329,8 @@ import {
       }
 
       var width = graph.offsetWidth;
-      var height = Math.max(graph.offsetHeight, 250);
+      // The size comes from the stylesheet or the width/height options; 250px only if the box has none.
+      var height = graph.offsetHeight || 250;
       var dpr = window.devicePixelRatio || 1;
 
       var canvas = document.createElement("canvas");
@@ -291,6 +351,7 @@ import {
         return function () {};
       }
       sceneOptions.organic = sceneOptions.organic && renderer.organicSupported;
+      if (canToggleTags) addTagToggle(graph, hideTags);
 
       var lensMode =
         display.lens === "focus" || display.lens === "scroll"

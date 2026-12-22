@@ -128,6 +128,25 @@ describe("buildGraphModel", () => {
     const b = model.nodes.find((n) => n.id === "b")!;
     expect(a.radius).toBeGreaterThan(b.radius);
   });
+
+  it("leaves out tag nodes and their links, and resizes nodes, when tags are hidden", () => {
+    const input = {
+      data,
+      externalLinks: {},
+      slug: "a",
+      depth: -1,
+      removeTags: [],
+      nodeSize: 1,
+    };
+    const withTags = buildGraphModel({ ...input, showTags: true });
+    const withoutTags = buildGraphModel({ ...input, showTags: false });
+    expect(withoutTags.nodes.some((n) => n.tag)).toBe(false);
+    expect(withoutTags.nodes.map((n) => n.id).sort()).toEqual(["a", "b", "c", "d"]);
+    expect(withoutTags.links).toHaveLength(withTags.links.length - 1);
+    expect(withoutTags.linkKeys.has("a\ntags/t")).toBe(false);
+    const radius = (model: typeof withTags) => model.nodes.find((n) => n.id === "a")!.radius;
+    expect(radius(withoutTags)).toBeLessThan(radius(withTags));
+  });
 });
 
 function renderNode(id: string, x: number, y: number, color: RGB, radius = 10): RenderNode {

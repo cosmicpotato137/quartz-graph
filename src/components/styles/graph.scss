@@ -34,6 +34,11 @@
         background-color: var(--lightgray);
       }
     }
+
+    // Sits to the left of the global graph button.
+    & .graph-tags-toggle {
+      right: calc(24px + 0.3rem);
+    }
   }
 
   & > .global-graph-outer {
@@ -63,6 +68,9 @@
       // Square, as big as fits: the lens is round, so a square shows it evenly in every direction.
       width: min(80vw, 80vh);
       height: min(80vw, 80vh);
+      // The width/height options set an inline size; never let it run off the screen.
+      max-width: 100vw;
+      max-height: 100vh;
 
       @media all and (max-width: 800px) {
         width: min(90vw, 80vh);
@@ -75,4 +83,43 @@
 .graph-container {
   width: 100%;
   height: 100%;
+  position: relative;
+}
+
+// Added by the graph script inside each graph container, so it is redrawn with the graph.
+.graph-tags-toggle {
+  cursor: pointer;
+  background: none;
+  border: none;
+  color: var(--dark);
+  opacity: 0.5;
+  width: 24px;
+  height: 24px;
+  position: absolute;
+  padding: 0.2rem;
+  margin: 0.3rem;
+  top: 0;
+  right: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  transition: background-color 0.5s ease;
+
+  &:hover {
+    background-color: var(--lightgray);
+  }
+
+  & > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  // The slash through the tag only shows while tags are hidden.
+  & .graph-tags-toggle-slash {
+    display: none;
+  }
+
+  &[aria-pressed="true"] .graph-tags-toggle-slash {
+    display: inline;
+  }
 }

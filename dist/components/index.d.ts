@@ -89,9 +89,26 @@ interface D3Config {
     fontSize: number;
     removeTags: string[];
     showTags: boolean;
+    /**
+     * Show a button on the graph that hides tag nodes and recomputes the graph without them. The
+     * choice is shared by every graph on the site and remembered between visits. Ignored when
+     * `showTags` is off.
+     */
+    tagToggle: boolean;
     /** Show a node for each external (http/https) link. */
     showExternalLinks: boolean;
     focusOnHover?: boolean;
+    /**
+     * Width of the graph canvas: a number of pixels or any CSS length ("100%", "40rem", "90vw").
+     * Defaults to the full width of the sidebar for the local graph, and `min(80vw, 80vh)` (a
+     * square) for the global graph.
+     */
+    width?: number | string;
+    /**
+     * Height of the graph canvas: a number of pixels or any CSS length. Defaults to 250px for the
+     * local graph, and the same as the width (a square) for the global graph.
+     */
+    height?: number | string;
     display: GraphDisplayOptions;
     forces: GraphForceOptions;
 }

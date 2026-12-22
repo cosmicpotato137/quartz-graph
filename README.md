@@ -84,10 +84,16 @@ interface D3Config {
   removeTags: string[];
   /** Show tags as nodes */
   showTags: boolean;
+  /** Show a button that hides tag nodes and recomputes the graph without them */
+  tagToggle: boolean;
   /** Show external (http/https) links as nodes */
   showExternalLinks: boolean;
   /** Dim non-hovered nodes on hover */
   focusOnHover?: boolean;
+  /** Canvas width: pixels, or any CSS length ("100%", "40rem", "90vw") */
+  width?: number | string;
+  /** Canvas height: pixels, or any CSS length */
+  height?: number | string;
   display: {
     /** Draw arrowheads showing which way each link points */
     arrows: boolean;
@@ -259,6 +265,28 @@ plugins:
       localGraph:
         showExternalLinks: false
 ```
+
+## Canvas Size
+
+Set `width` and `height` on either graph. Numbers are pixels; strings can be any CSS length.
+
+```yaml title="quartz.config.yaml"
+plugins:
+  - source: github:quartz-community/graph
+    enabled: true
+    options:
+      localGraph:
+        height: 400
+      globalGraph:
+        width: 90vw
+        height: 85vh
+```
+
+Left unset, the local graph fills the sidebar's width and is 250px tall, and the global graph is a square
+`min(80vw, 80vh)` (`min(90vw, 80vh)` on narrow screens). The lens is round, so a square shows it evenly in every
+direction. A size set here replaces the narrow-screen size too, and the global graph never grows past the screen.
+The canvas is sized when the graph is drawn, so a size relative to the window applies on the next page load or
+navigation.
 
 ## Default Behavior
 
