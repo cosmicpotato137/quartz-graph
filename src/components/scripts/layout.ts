@@ -268,14 +268,58 @@ export function partitionedForce(make: () => Force): PartitionedForce {
   return force;
 }
 
+/** The pull towards the centre, which follows the mouse for the hovered group. */
+export interface CentreForce extends Force {
+  /**
+   * While `focusIds` has any nodes, pull them towards `centre` instead of the origin. An empty
+   * set, or no centre, pulls every node towards the origin again.
+   */
+  setFocus(focusIds: Set<string>, centre: [number, number] | null): void;
+}
+
+/**
+ * Pulls each node towards its target, the same way as d3's forceX and forceY together: the
+ * hovered group towards the point under the mouse, everything else towards the origin. Each node
+ * is pulled on its own, so the two groups still don't act on each other.
+ */
+export function centreForce(strength: number): CentreForce {
+  let nodes: GraphNode[] = [];
+  let focusIds = new Set<string>();
+  let centre: [number, number] | null = null;
+
+  const force = ((alpha: number) => {
+    const k = strength * alpha;
+    for (const node of nodes) {
+      const target = centre !== null && focusIds.has(node.id) ? centre : null;
+      node.vx = (node.vx ?? 0) + ((target ? target[0] : 0) - (node.x ?? 0)) * k;
+      node.vy = (node.vy ?? 0) + ((target ? target[1] : 0) - (node.y ?? 0)) * k;
+    }
+  }) as CentreForce;
+  force.initialize = (all) => {
+    nodes = all;
+  };
+  force.setFocus = (ids, point) => {
+    focusIds = ids;
+    centre =
+      ids.size > 0 && point && Number.isFinite(point[0]) && Number.isFinite(point[1])
+        ? point
+        : null;
+  };
+  return force;
+}
+
 /**
  * Same forces as Obsidian's graph worker: x/y pull towards the centre, many-body repulsion between
  * every node, link springs scaled from d3's degree-based default, and collision.
  *
  * `simulation.isolate(focusIds)` splits the physics while a node is hovered: repulsion, collision
  * and link springs then act only within the hovered neighbourhood and only within the rest, never
- * between the two. The pull towards the centre acts on every node on its own, so it stays. An
- * empty set joins everything back together.
+ * between the two. An empty set joins everything back together.
+ *
+ * `simulation.focusCentre(point)` moves the centre the hovered neighbourhood is pulled towards
+ * (the mouse, in world coordinates); the rest is still pulled towards the origin. The hovered
+ * node itself is pinned by the caller (fx/fy), so these forces never move it: it only pushes and
+ * pulls its neighbours, which settle around it.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSimulation(d3: any, model: GraphModel, forces: SimulationForces) {
@@ -287,6 +331,8 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const charge = partitionedForce(() =>
     d3.forceManyBody().strength(forces.chargeStrength).distanceMin(30),
   );
+  const centre = centreForce(forces.centreStrength);
+  let focus = new Set<string>();
   const collide = partitionedForce(() =>
     d3.forceCollide((d: GraphNode) => Math.max(60, d.radius)).strength(0.5),
   );
@@ -294,18 +340,23 @@ export function createSimulation(d3: any, model: GraphModel, forces: SimulationF
   const simulation = d3
     .forceSimulation(model.nodes)
     .force("charge", charge)
-    .force("x", d3.forceX(0).strength(forces.centreStrength))
-    .force("y", d3.forceY(0).strength(forces.centreStrength))
+    .force("centre", centre)
     .force("link", linkSpring)
     .force("collide", collide);
 
   simulation.isolate = (focusIds: Set<string>) => {
+    focus = new Set(focusIds);
+    // Until the first focusCentre call, the hovered group stays pulled towards the origin.
+    centre.setFocus(focus, null);
     const groups = focusIds.size > 0 ? focusGroups(model.nodes, focusIds) : null;
     charge.setGroups(groups);
     collide.setGroups(groups);
     strengths = groupedLinkStrengths(model.links, focusIds, forces.linkStrength);
     // d3 caches link strengths when they're set, so hand it the new ones.
     linkSpring.strength((_link: GraphLink, i: number) => strengths[i]);
+  };
+  simulation.focusCentre = (point: [number, number] | null) => {
+    centre.setFocus(focus, point);
   };
   return simulation;
 }

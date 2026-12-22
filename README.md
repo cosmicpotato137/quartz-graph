@@ -188,6 +188,8 @@ node creates a stronger focused view: the node is pinned in place and its incide
 hovering, the physics runs in two separate groups: the hovered node with its direct neighbours, and everything else.
 Repulsion, collision and link springs act only within a group, so the neighbourhood settles around the hovered node
 without being pushed by the rest, and the rest neither pushes nor is held by it; links between the two groups go slack.
+The hovered group's pull towards the centre follows the mouse instead of the middle of the graph, while the rest keeps
+its usual centre. The hovered node itself stays exactly where it is: it pushes and pulls its neighbours but is not moved.
 The canvas fit is held during hover so the focused neighbourhood is not zoomed back out. Leaving hover releases the pin
 and joins the groups back into one layout.
 

@@ -3,6 +3,7 @@ import { mixRgb, parseRgb, type RGB } from "../src/components/scripts/color";
 import { packShelves } from "../src/components/scripts/labels";
 import {
   buildGraphModel,
+  centreForce,
   focusGroups,
   groupedLinkStrengths,
   partitionedForce,
@@ -566,6 +567,43 @@ describe("hover isolation", () => {
     // n1-r1 crosses the groups. Without it n1 and r1 each have one link left, so h-n1 and r1-r2
     // get the full strength of their least-connected end.
     expect(groupedLinkStrengths(links, focus, 1)).toEqual([1, 1, 0, 1]);
+  });
+
+  it("pulls the hovered group towards the mouse and the rest towards the origin", () => {
+    const at = (id: string, x: number, y: number): GraphNode => ({
+      ...node(id),
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+    });
+    const f = at("f", 10, 20);
+    const r = at("r", 10, 20);
+    const force = centreForce(0.5);
+    force.initialize!([f, r], Math.random);
+
+    // Nothing hovered: like d3's forceX(0) and forceY(0), vx += (0 - x) * strength * alpha.
+    force(1);
+    expect([f.vx, f.vy]).toEqual([-5, -10]);
+    expect([r.vx, r.vy]).toEqual([-5, -10]);
+
+    f.vx = f.vy = r.vx = r.vy = 0;
+    force.setFocus(new Set(["f"]), [110, -80]);
+    force(0.5);
+    expect([f.vx, f.vy]).toEqual([25, -25]);
+    expect([r.vx, r.vy]).toEqual([-2.5, -5]);
+
+    // No usable centre, or no hovered group, goes back to the origin.
+    for (const [ids, point] of [
+      [new Set(["f"]), null],
+      [new Set(["f"]), [Number.NaN, 0]],
+      [new Set<string>(), [110, -80]],
+    ] as [Set<string>, [number, number] | null][]) {
+      f.vx = f.vy = 0;
+      force.setFocus(ids, point);
+      force(1);
+      expect([f.vx, f.vy]).toEqual([-5, -10]);
+    }
   });
 
   it("runs a pairwise force separately inside each group", () => {

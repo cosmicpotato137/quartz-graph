@@ -638,6 +638,9 @@ import {
       // The hovered node and its direct neighbours. While it has any, they are simulated only
       // against each other, and the rest only against the rest.
       var hoverFocusIds = new Set();
+      // Where the mouse last was over the canvas, in canvas pixels. While hovering, the hovered
+      // group is pulled towards the world point under it.
+      var mousePoint = null;
       renderer.onRestored = function () {
         dirty = true;
       };
@@ -672,11 +675,22 @@ import {
           if (renderNodes[i].active) hoverFocusIds.add(renderNodes[i].sim.id);
         }
         simulation.isolate(hoverFocusIds);
+        updateFocusCentre();
         simulation.alpha(Math.max(simulation.alpha(), 0.2));
         if (!dragged) simulation.alphaTarget(newHoveredId !== null ? 0.18 : 0);
         pullStale = true;
         canvas.style.cursor = newHoveredId !== null ? "pointer" : "";
         dirty = true;
+      }
+
+      // Keep the hovered group's centre under the mouse. The fit is held while hovering, so this
+      // only moves when the mouse or the lens does.
+      function updateFocusCentre() {
+        if (hoveredNodeId === null || !mousePoint) {
+          simulation.focusCentre(null);
+          return;
+        }
+        simulation.focusCentre(screenToWorld(mousePoint[0], mousePoint[1]));
       }
 
       function openNode(n) {
@@ -700,6 +714,7 @@ import {
       function onPointerDown(event) {
         if (pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
         var p = localPoint(event);
+        mousePoint = p;
         var hit = hitTest(renderNodes, p[0], p[1]);
         pointer = {
           id: event.pointerId,
@@ -734,6 +749,7 @@ import {
 
       function onPointerMove(event) {
         var p = localPoint(event);
+        mousePoint = p;
         if (!pointer || event.pointerId !== pointer.id) {
           // Plain hovering; the focus lens follows the mouse from onWindowPointerMove.
           if (event.pointerType === "touch") return;
@@ -904,6 +920,7 @@ import {
           pullStale = true;
         }
         updateLinkPull();
+        if (hoveredNodeId !== null) updateFocusCentre();
         if (simulation.alpha() >= simulation.alphaMin()) {
           simulation.tick();
           dirty = true;
